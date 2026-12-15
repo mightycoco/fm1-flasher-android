@@ -83,6 +83,8 @@ class MainActivity : ComponentActivity() {
     private var selectedTab by mutableStateOf(AppTab.LIBRARY)
     private var query by mutableStateOf("")
     private var selectedFirmware by mutableStateOf<FirmwareEntry?>(null)
+    private var downloadingFirmwareId by mutableStateOf<String?>(null)
+    private var downloadMessage by mutableStateOf<String?>(null)
     private var localFiles by mutableStateOf<List<File>>(emptyList())
     private var midiDevices by mutableStateOf<List<MidiDeviceInfo>>(emptyList())
     private var midiStatus by mutableStateOf("Connect the FM-1 by USB to identify it.")
@@ -176,10 +178,14 @@ class MainActivity : ComponentActivity() {
                     }
                     selectedFirmware?.let { firmware ->
                         FirmwareDetailsDialog(
-                            firmware,
+                            firmware = firmware,
                             imageLoader = firmwareImageLoader,
-                            onDismiss = { selectedFirmware = null }
-                        ) { openUrl(it) }
+                            downloading = downloadingFirmwareId == firmware.id,
+                            downloadMessage = downloadMessage,
+                            onDownload = { downloadFirmware(firmware) },
+                            onDismiss = { selectedFirmware = null },
+                            openUrl = { openUrl(it) }
+                        )
                     }
                 }
             }
@@ -213,6 +219,28 @@ class MainActivity : ComponentActivity() {
         val folder = File(filesDir, "firmware").apply { mkdirs() }
         localFiles = folder.listFiles()?.filter { it.isFile && it.extension.equals("fwsc", true) }
             ?.sortedByDescending { it.lastModified() }.orEmpty()
+    }
+
+    private fun downloadFirmware(entry: FirmwareEntry) {
+        if (downloadingFirmwareId != null) return
+        if (!entry.canDownload) {
+            downloadMessage = "A verified maker release package is not available for this entry."
+            return
+        }
+        downloadingFirmwareId = entry.id
+        downloadMessage = "Resolving the maker's GitHub release…"
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { catalogRepository.downloadPackage(entry, File(filesDir, "firmware")) }
+            }
+            downloadingFirmwareId = null
+            result.onSuccess { file ->
+                refreshLocalFiles()
+                downloadMessage = "Downloaded and SHA-256 verified: ${file.name}"
+            }.onFailure { error ->
+                downloadMessage = "Download failed: ${error.message ?: "unknown error"}"
+            }
+        }
     }
 
     private fun importLocalFirmware(uri: Uri) {
@@ -457,7 +485,15 @@ private fun FirmwareCard(firmware: FirmwareEntry, imageLoader: ImageLoader, onCl
 }
 
 @Composable
-private fun FirmwareDetailsDialog(firmware: FirmwareEntry, imageLoader: ImageLoader, onDismiss: () -> Unit, openUrl: (String) -> Unit) {
+private fun FirmwareDetailsDialog(
+    firmware: FirmwareEntry,
+    imageLoader: ImageLoader,
+    downloading: Boolean,
+    downloadMessage: String?,
+    onDownload: () -> Unit,
+    onDismiss: () -> Unit,
+    openUrl: (String) -> Unit
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(firmware.name) },
@@ -485,16 +521,25 @@ private fun FirmwareDetailsDialog(firmware: FirmwareEntry, imageLoader: ImageLoa
                 firmware.sha256?.let { Text("SHA-256: $it", style = MaterialTheme.typography.bodySmall) }
                 firmware.licence?.let { Text("Licence: $it") }
                 if (firmware.description.isNotBlank()) Text(firmware.description)
-                Text("Artwork and maker description are credited to the firmware author.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                if (downloadMessage != null) Text(downloadMessage, color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+                if (!firmware.canDownload) {
+                    Text("No verified .fwsc release asset is available in the catalogue for this entry.", color = Color(0xFFE0B56D), style = MaterialTheme.typography.bodySmall)
+                }
+                Text("The package is downloaded from the maker's GitHub release and checked against the catalogue SHA-256 before it is added to your Library.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                firmware.releaseUrl?.let(openUrl)
-                onDismiss()
-            }, enabled = firmware.releaseUrl?.startsWith("https://") == true) { Text("Open release") }
+            Button(onClick = onDownload, enabled = firmware.canDownload && !downloading) {
+                if (downloading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else Text("Download .fwsc")
+            }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+        dismissButton = {
+            Row {
+                TextButton(onClick = { firmware.releaseUrl?.let(openUrl) }, enabled = firmware.releaseUrl?.startsWith("https://") == true) { Text("Open release") }
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
+        }
     )
 }
 
