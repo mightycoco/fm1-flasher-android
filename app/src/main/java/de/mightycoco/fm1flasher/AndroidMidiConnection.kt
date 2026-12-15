@@ -30,6 +30,11 @@ class AndroidMidiConnection private constructor(
         inputPort.send(message, 0, message.size, System.nanoTime() / 1_000L)
     }
 
+    /** Switches a supported FM-1 firmware into ROM USB download mode. This is not a flash command. */
+    fun requestDownloadMode() {
+        send(byteArrayOf(0xF0.toByte(), 0x22, 0x24, 0x35, 0x7D, 0xF7.toByte()))
+    }
+
     suspend fun requestIdentity(): String? {
         repeat(3) {
             send(MidiProtocol.frame(MidiProtocol.IDENTITY))
