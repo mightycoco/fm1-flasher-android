@@ -353,12 +353,13 @@ class MainActivity : ComponentActivity() {
             midiStatus = "Request sent. Waiting for USB download-mode device (4C4A:8057)…"
             val usbManager = getSystemService(USB_SERVICE) as? UsbManager
             var detected = false
-            repeat(20) {
+            for (attempt in 0 until 20) {
                 delay(500)
                 if (usbManager?.deviceList?.values?.any {
                     it.vendorId == DOWNLOAD_MODE_VENDOR_ID && it.productId == DOWNLOAD_MODE_PRODUCT_ID
                 } == true) {
                     detected = true
+                    break
                 }
             }
             downloadModeChecking = false
