@@ -105,8 +105,22 @@ class FirmwareCatalogRepository(private val context: Context) {
         }
         val releaseJson = try {
             check(apiConnection.responseCode in 200..299) { "GitHub release lookup HTTP ${apiConnection.responseCode}" }
-            val bytes = apiConnection.inputStream.use { it.readBytes() }
-            check(bytes.size <= MAX_GITHUB_RESPONSE_BYTES) { "GitHub release response is too large." }
+            check(apiConnection.url.protocol == "https" && apiConnection.url.host == "api.github.com") {
+                "GitHub release lookup redirected to an unexpected host."
+            }
+            val bytes = apiConnection.inputStream.use { input ->
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    check(total <= MAX_GITHUB_RESPONSE_BYTES) { "GitHub release response is too large." }
+                    output.write(buffer, 0, count)
+                }
+                output.toByteArray()
+            }
             JSONObject(bytes.toString(Charsets.UTF_8))
         } finally {
             apiConnection.disconnect()
@@ -173,7 +187,7 @@ class FirmwareCatalogRepository(private val context: Context) {
                 }
             }
             check(total == expectedSize) { "Downloaded package size mismatch: expected $expectedSize bytes, received $total." }
-            val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+            val actualHash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
             check(actualHash.equals(entry.sha256, ignoreCase = true)) { "SHA-256 verification failed. The package was not added to your library." }
             if (destination.exists()) check(destination.delete()) { "Could not replace the previous package file." }
             check(temporary.renameTo(destination)) { "Could not move the verified package into your library." }
