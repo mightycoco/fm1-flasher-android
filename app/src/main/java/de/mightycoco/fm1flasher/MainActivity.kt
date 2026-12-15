@@ -127,7 +127,6 @@ class MainActivity : ComponentActivity() {
                                         selected = selectedTab == tab,
                                         onClick = {
                                             selectedTab = tab
-                                            if (tab == AppTab.BROWSE) refreshCatalogIfNeeded()
                                         },
                                         icon = { Text(tab.label.first().toString()) },
                                         label = { Text(tab.label) }
@@ -140,7 +139,7 @@ class MainActivity : ComponentActivity() {
                             when (selectedTab) {
                                 AppTab.LIBRARY -> LibraryScreen(
                                     files = localFiles,
-                                    onBrowse = { selectedTab = AppTab.BROWSE; refreshCatalogIfNeeded() },
+                                    onBrowse = { selectedTab = AppTab.BROWSE },
                                     onImport = { importFirmware.launch(arrayOf("application/octet-stream", "*/*")) }
                                 )
                                 AppTab.BROWSE -> BrowseScreen(
@@ -187,10 +186,6 @@ class MainActivity : ComponentActivity() {
         }
         // Show cached content immediately, then refresh in the background only when stale.
         refreshCatalog(force = false)
-    }
-
-    private fun refreshCatalogIfNeeded() {
-        if (catalogRepository.shouldRefresh()) refreshCatalog(force = true)
     }
 
     private fun refreshCatalog(force: Boolean) {
