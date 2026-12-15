@@ -7,7 +7,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,7 +24,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
@@ -42,19 +40,21 @@ class MainActivity : ComponentActivity() {
     private var firmwareUrl by mutableStateOf("")
     private var downloading by mutableStateOf(false)
     private var downloadedFile by mutableStateOf<String?>(null)
+    private var connectedDeviceId by mutableStateOf<Int?>(null)
+    private var midiConnection: AndroidMidiConnection? = null
 
     private val midiCallback = object : MidiManager.DeviceCallback() {
-        override fun onDeviceAdded(device: MidiDeviceInfo) {
-            refreshMidiDevices()
-        }
-
+        override fun onDeviceAdded(device: MidiDeviceInfo) = refreshMidiDevices()
         override fun onDeviceRemoved(device: MidiDeviceInfo) {
+            if (connectedDeviceId == device.id) {
+                midiConnection?.close()
+                midiConnection = null
+                connectedDeviceId = null
+                status = "The MIDI device was disconnected."
+            }
             refreshMidiDevices()
         }
-
-        override fun onDeviceStatusChanged(status: android.media.midi.MidiDeviceStatus) {
-            refreshMidiDevices()
-        }
+        override fun onDeviceStatusChanged(status: android.media.midi.MidiDeviceStatus) = refreshMidiDevices()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -74,10 +74,8 @@ class MainActivity : ComponentActivity() {
                         Text("Early development build", style = MaterialTheme.typography.labelLarge)
                         Text(status, style = MaterialTheme.typography.bodyMedium)
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = { refreshMidiDevices() }) {
-                                Text("Scan MIDI devices")
-                            }
+                        Button(onClick = { refreshMidiDevices() }) {
+                            Text("Scan MIDI devices")
                         }
 
                         Text("MIDI devices", style = MaterialTheme.typography.titleLarge)
@@ -85,11 +83,16 @@ class MainActivity : ComponentActivity() {
                             Text("No Android MIDI devices detected.")
                         } else {
                             LazyColumn(
-                                modifier = Modifier.fillMaxWidth().height(180.dp),
+                                modifier = Modifier.fillMaxWidth().height(220.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 items(midiDevices, key = { it.id }) { device ->
-                                    MidiDeviceCard(device)
+                                    MidiDeviceCard(
+                                        device = device,
+                                        connected = connectedDeviceId == device.id,
+                                        onConnect = { connectToDevice(device) },
+                                        onDisconnect = { disconnectMidi() }
+                                    )
                                 }
                             }
                         }
@@ -118,7 +121,7 @@ class MainActivity : ComponentActivity() {
                             Text("Saved locally: $it", style = MaterialTheme.typography.bodySmall)
                         }
                         Text(
-                            "No flash read/write operations are implemented yet.",
+                            "This build can probe the MIDI identity only. Flash reading, backup, package validation and writing are not implemented.",
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodyMedium
                         )
@@ -131,11 +134,46 @@ class MainActivity : ComponentActivity() {
     private fun refreshMidiDevices() {
         val manager = getSystemService(MIDI_SERVICE) as? MidiManager ?: return
         midiDevices = manager.devices.sortedBy { it.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "" }
-        status = if (midiDevices.isEmpty()) {
-            "No MIDI devices are currently visible to Android."
-        } else {
-            "Android reports ${midiDevices.size} MIDI device(s). Device detection only; no commands sent."
+        if (connectedDeviceId == null) {
+            status = if (midiDevices.isEmpty()) {
+                "No MIDI devices are currently visible to Android."
+            } else {
+                "Android reports ${midiDevices.size} MIDI device(s). Connect one to request its identity."
+            }
         }
+    }
+
+    private fun connectToDevice(info: MidiDeviceInfo) {
+        lifecycleScope.launch {
+            status = "Opening MIDI device…"
+            disconnectMidi(updateStatus = false)
+            val result = runCatching {
+                val link = AndroidMidiConnection.open(this@MainActivity, info)
+                midiConnection = link
+                connectedDeviceId = info.id
+                val identity = withContext(Dispatchers.IO) { link.requestIdentity() }
+                identity
+            }
+            result.onSuccess { identity ->
+                status = if (identity == null) {
+                    "MIDI ports opened, but the device did not answer the FM-1 identity request. No flash commands were sent."
+                } else {
+                    "Device answered: $identity. Identity only; no flash data was read or changed."
+                }
+            }.onFailure {
+                midiConnection?.close()
+                midiConnection = null
+                connectedDeviceId = null
+                status = "MIDI connection failed: ${it.message ?: "unknown error"}"
+            }
+        }
+    }
+
+    private fun disconnectMidi(updateStatus: Boolean = true) {
+        midiConnection?.close()
+        midiConnection = null
+        connectedDeviceId = null
+        if (updateStatus) status = "MIDI device disconnected."
     }
 
     private fun downloadFirmware() {
@@ -156,18 +194,33 @@ class MainActivity : ComponentActivity() {
                         instanceFollowRedirects = true
                         requestMethod = "GET"
                     }
+                    var target: File? = null
                     try {
                         connection.connect()
-                        check(connection.responseCode in 200..299) {
-                            "HTTP ${connection.responseCode}"
-                        }
-                        val name = "firmware-${System.currentTimeMillis()}.fwsc"
-                        val target = File(cacheDir, name)
+                        check(connection.url.protocol == "https") { "Redirected away from HTTPS; download refused." }
+                        check(connection.responseCode in 200..299) { "HTTP ${connection.responseCode}" }
+                        val declaredLength = connection.contentLengthLong
+                        check(declaredLength <= MAX_FIRMWARE_BYTES) { "File exceeds the 32 MiB download limit." }
+
+                        target = File(cacheDir, "firmware-${System.currentTimeMillis()}.fwsc")
+                        var total = 0L
                         connection.inputStream.use { input ->
-                            target.outputStream().use { output -> input.copyTo(output) }
+                            target.outputStream().buffered().use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    check(total <= MAX_FIRMWARE_BYTES) { "File exceeds the 32 MiB download limit." }
+                                    output.write(buffer, 0, count)
+                                }
+                            }
                         }
                         check(target.length() > 0) { "Downloaded file is empty." }
                         target
+                    } catch (failure: Throwable) {
+                        target?.delete()
+                        throw failure
                     } finally {
                         connection.disconnect()
                     }
@@ -176,7 +229,7 @@ class MainActivity : ComponentActivity() {
             downloading = false
             result.onSuccess {
                 downloadedFile = it.name
-                status = "Download complete. The file is in app-private storage; it has not been validated or installed."
+                status = "Download complete. Stored privately; package contents have not yet been validated or installed."
             }.onFailure {
                 status = "Download failed: ${it.message ?: "unknown error"}"
             }
@@ -184,13 +237,23 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        disconnectMidi(updateStatus = false)
         (getSystemService(MIDI_SERVICE) as? MidiManager)?.unregisterDeviceCallback(midiCallback)
         super.onDestroy()
+    }
+
+    companion object {
+        private const val MAX_FIRMWARE_BYTES = 32L * 1024L * 1024L
     }
 }
 
 @androidx.compose.runtime.Composable
-private fun MidiDeviceCard(device: MidiDeviceInfo) {
+private fun MidiDeviceCard(
+    device: MidiDeviceInfo,
+    connected: Boolean,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit
+) {
     val properties = device.properties
     val name = properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "Unnamed MIDI device"
     val manufacturer = properties.getString(MidiDeviceInfo.PROPERTY_MANUFACTURER).orEmpty()
@@ -200,8 +263,11 @@ private fun MidiDeviceCard(device: MidiDeviceInfo) {
             Text(name, style = MaterialTheme.typography.titleMedium)
             if (manufacturer.isNotBlank()) Text("Manufacturer: $manufacturer")
             if (product.isNotBlank()) Text("Product: $product")
-            Text("Input ports: ${device.inputPortCount} · Output ports: ${device.outputPortCount}")
+            Text("App-to-device ports: ${device.inputPortCount} · Device-to-app ports: ${device.outputPortCount}")
             Text("Device ID: ${device.id}", style = MaterialTheme.typography.labelSmall)
+            Button(onClick = if (connected) onDisconnect else onConnect) {
+                Text(if (connected) "Disconnect" else "Connect and identify")
+            }
         }
     }
 }
