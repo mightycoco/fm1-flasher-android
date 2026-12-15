@@ -2,7 +2,7 @@
 
 An Android companion for the M-VAVE FM-1, built around the USB-MIDI route documented by [M-Flasher](https://github.com/jvitkauskas/m-flasher).
 
-**Status: early development.** The current app is a buildable foundation: it discovers Android MIDI devices and can download a firmware package from a user-supplied HTTPS URL. It does not yet identify the FM-1, create backups, or write firmware. Do not treat this build as a flasher.
+**Status: early development.** The current app discovers Android MIDI devices, opens a MIDI input/output port pair, sends the read-only identity request, and can download a firmware package from a user-supplied HTTPS URL. It does not yet read flash, create backups, validate firmware packages, or write firmware. Do not treat this build as a flasher.
 
 ## Why USB MIDI?
 
@@ -30,9 +30,10 @@ The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 ## Current scope
 
 1. Discover USB-MIDI devices exposed by Android's `MidiManager`.
-2. Download a firmware package over HTTPS to app-private storage.
-3. Next: connect MIDI ports and implement the read-only identity/info/flash-read protocol.
-4. Only after protocol parity and backup verification: implement guarded write operations.
+2. Open MIDI ports and send the upstream protocol's read-only identity request.
+3. Download a firmware package over HTTPS to app-private storage (32 MiB cap).
+4. Next: implement info, flash reads, CRC verification and backup export.
+5. Only after protocol parity and backup verification: implement guarded write operations.
 
 ## Safety
 
