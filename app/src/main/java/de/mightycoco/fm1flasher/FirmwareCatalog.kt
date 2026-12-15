@@ -31,8 +31,9 @@ data class FirmwareEntry(
 ) {
     val canDownload: Boolean
         get() = !repository.isNullOrBlank() &&
-            !releaseUrl.isNullOrBlank() && !sha256.isNullOrBlank() &&
-            packageSize != null && packageSize > 0
+            !releaseUrl.isNullOrBlank() &&
+            sha256?.matches(Regex("[0-9a-fA-F]{64}")) == true &&
+            packageSize != null && packageSize in 1L..64L * 1024L * 1024L
 }
 
 class FirmwareCatalogRepository(private val context: Context) {
