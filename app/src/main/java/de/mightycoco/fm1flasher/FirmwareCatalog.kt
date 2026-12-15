@@ -210,8 +210,8 @@ class FirmwareCatalogRepository(private val context: Context) {
                         chip = item.string("chip") ?: item.string("flash_chip"),
                         updateLoader = item.string("loader") ?: item.string("update_loader"),
                         device = item.string("device"),
-                        licence = item.string("licence") ?: item.string("license"),
-                        identity = item.string("identity"),
+                        licence = item.string("lic") ?: item.string("licence") ?: item.string("license"),
+                        identity = item.string("product") ?: item.string("identity"),
                         sha256 = item.string("sha256"),
                         tags = item.opt("kind").let { kind ->
                             when (kind) {
