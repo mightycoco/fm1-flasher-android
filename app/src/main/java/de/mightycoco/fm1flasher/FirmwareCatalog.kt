@@ -31,13 +31,17 @@ class FirmwareCatalogRepository(private val context: Context) {
         return runCatching { parse(raw) }.getOrDefault(emptyList())
     }
 
+    fun lastFetchedAt(): Long = preferences.getLong(KEY_FETCHED_AT, 0L)
+
     fun shouldRefresh(): Boolean {
-        val lastFetch = preferences.getLong(KEY_FETCHED_AT, 0L)
-        return System.currentTimeMillis() - lastFetch >= ONE_DAY_MS
+        val lastFetch = lastFetchedAt()
+        return lastFetch == 0L || System.currentTimeMillis() - lastFetch >= ONE_DAY_MS
     }
 
-    fun refresh(): List<FirmwareEntry> {
-        check(shouldRefresh()) { "The catalogue was already refreshed in the last 24 hours." }
+    fun refresh(force: Boolean = false): List<FirmwareEntry> {
+        if (!force) {
+            check(shouldRefresh()) { "The catalogue was already refreshed in the last 24 hours." }
+        }
         val connection = (URL(CATALOG_URL).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 30_000
