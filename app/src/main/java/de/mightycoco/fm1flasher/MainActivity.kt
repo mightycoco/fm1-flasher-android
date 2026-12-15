@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -141,8 +142,11 @@ class MainActivity : ComponentActivity() {
                             when (selectedTab) {
                                 AppTab.LIBRARY -> LibraryScreen(
                                     files = localFiles,
+                                    entries = catalog,
+                                    imageLoader = firmwareImageLoader,
                                     onBrowse = { selectedTab = AppTab.BROWSE },
-                                    onImport = { importFirmware.launch(arrayOf("application/octet-stream", "*/*")) }
+                                    onImport = { importFirmware.launch(arrayOf("application/octet-stream", "*/*")) },
+                                    onDelete = { deleteLocalFirmware(it) }
                                 )
                                 AppTab.BROWSE -> BrowseScreen(
                                     entries = catalog.filter {
@@ -219,6 +223,14 @@ class MainActivity : ComponentActivity() {
         val folder = File(filesDir, "firmware").apply { mkdirs() }
         localFiles = folder.listFiles()?.filter { it.isFile && it.extension.equals("fwsc", true) }
             ?.sortedByDescending { it.lastModified() }.orEmpty()
+    }
+
+    private fun deleteLocalFirmware(file: File) {
+        lifecycleScope.launch {
+            val deleted = withContext(Dispatchers.IO) { file.isFile && file.delete() }
+            if (deleted) refreshLocalFiles()
+            else catalogMessage = "Could not delete ${file.name}."
+        }
     }
 
     private fun downloadFirmware(entry: FirmwareEntry) {
@@ -340,12 +352,21 @@ private fun ScreenHeader(title: String, subtitle: String? = null) {
 }
 
 @Composable
-private fun LibraryScreen(files: List<File>, onBrowse: () -> Unit, onImport: () -> Unit) {
+private fun LibraryScreen(
+    files: List<File>,
+    entries: List<FirmwareEntry>,
+    imageLoader: ImageLoader,
+    onBrowse: () -> Unit,
+    onImport: () -> Unit,
+    onDelete: (File) -> Unit
+) {
+    var deleteTarget by remember { mutableStateOf<File?>(null) }
+    val totalBytes = files.sumOf { it.length() }
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("FM-1 Library", "Your firmware collection")
         Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatTile(files.size.toString(), "Local packages", Modifier.weight(1f))
-            StatTile("Offline", "Ready anytime", Modifier.weight(1f))
+            StatTile(formatBytes(totalBytes), "Storage used", Modifier.weight(1f))
         }
         Row(Modifier.fillMaxWidth().padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = onBrowse, modifier = Modifier.weight(1f)) { Text("Browse firmware") }
@@ -363,22 +384,64 @@ private fun LibraryScreen(files: List<File>, onBrowse: () -> Unit, onImport: () 
         } else {
             LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(files, key = { it.name }) { file ->
+                    val matched = entries.firstOrNull { entry ->
+                        file.name.startsWith(entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_") + "-")
+                    }
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF242130))) {
-                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF39304F)), contentAlignment = Alignment.Center) {
-                                Text("♫", style = MaterialTheme.typography.headlineLarge, color = Color(0xFFB89AFF))
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (matched?.imageUrl != null) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                                        .data(matched.imageUrl)
+                                        .diskCachePolicy(CachePolicy.ENABLED)
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
+                                        .build(),
+                                    imageLoader = imageLoader,
+                                    contentDescription = "Artwork for ${matched.name}",
+                                    modifier = Modifier.size(68.dp).clip(RoundedCornerShape(12.dp)),
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                )
+                            } else {
+                                Box(Modifier.size(68.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF39304F)), contentAlignment = Alignment.Center) {
+                                    Text("♫", style = MaterialTheme.typography.headlineLarge, color = Color(0xFFB89AFF))
+                                }
                             }
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                Text(file.nameWithoutExtension, fontWeight = FontWeight.SemiBold)
-                                Text("${file.length() / 1024} KB · Local file", color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+                                Text(matched?.name ?: file.nameWithoutExtension, fontWeight = FontWeight.SemiBold)
+                                if (matched != null) Text(
+                                    listOfNotNull(matched.maker, matched.version.takeIf(String::isNotBlank)?.let { "v$it" }).joinToString(" · "),
+                                    color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall
+                                )
+                                Text("${formatBytes(file.length())} · ${if (matched != null) "Downloaded package" else "Local file"}",
+                                    color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
                             }
-                            Text("LOCAL", color = Color(0xFF62D6A0), style = MaterialTheme.typography.labelSmall)
+                            TextButton(onClick = { deleteTarget = file }) { Text("Delete") }
                         }
                     }
                 }
             }
         }
     }
+    deleteTarget?.let { file ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Delete firmware package?") },
+            text = { Text("Delete ${file.name} from this device? This cannot be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteTarget = null
+                    onDelete(file)
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
+        )
+    }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(java.util.Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "${bytes / 1024} KB"
+    else -> "${bytes} B"
 }
 
 @Composable
