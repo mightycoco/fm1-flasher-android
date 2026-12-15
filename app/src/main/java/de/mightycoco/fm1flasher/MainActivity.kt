@@ -421,7 +421,7 @@ private fun FirmwareCard(firmware: FirmwareEntry, onClick: () -> Unit) {
                     Text(firmware.description, color = Color(0xFFD4CEDF), style = MaterialTheme.typography.bodySmall, maxLines = 2)
                 }
                 Text(
-                    listOfNotNull(firmware.version.takeIf(String::isNotBlank)?.let { "v$it" }, firmware.licence).joinToString(" · "),
+                    listOfNotNull(firmware.version.takeIf(String::isNotBlank)?.let { "v$it" }, firmware.device).joinToString(" · "),
                     color = Color(0xFFB89AFF),
                     style = MaterialTheme.typography.labelSmall
                 )
@@ -443,7 +443,11 @@ private fun FirmwareDetailsDialog(firmware: FirmwareEntry, onDismiss: () -> Unit
                 }
                 Text("Maker: ${firmware.maker}")
                 if (firmware.version.isNotBlank()) Text("Version: ${firmware.version}")
+                firmware.device?.let { Text("Device: $it") }
                 firmware.identity?.let { Text("Device identity: $it") }
+                firmware.chip?.let { Text("Flash chip: $it") }
+                firmware.updateLoader?.let { Text("Update loader: $it") }
+                firmware.sha256?.let { Text("SHA-256: $it", style = MaterialTheme.typography.bodySmall) }
                 firmware.licence?.let { Text("Licence: $it") }
                 if (firmware.description.isNotBlank()) Text(firmware.description)
                 Text("Artwork and maker description are credited to the firmware author.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
@@ -451,9 +455,9 @@ private fun FirmwareDetailsDialog(firmware: FirmwareEntry, onDismiss: () -> Unit
         },
         confirmButton = {
             TextButton(onClick = {
-                firmware.projectUrl?.let(openUrl)
+                firmware.releaseUrl?.let(openUrl)
                 onDismiss()
-            }, enabled = firmware.projectUrl?.startsWith("https://") == true) { Text("Open project") }
+            }, enabled = firmware.releaseUrl?.startsWith("https://") == true) { Text("Open release") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
