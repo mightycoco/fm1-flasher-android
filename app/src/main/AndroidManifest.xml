@@ -6,7 +6,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="FM-1 Flasher"
+        android:label="FM-1 Library"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
         <activity
