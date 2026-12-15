@@ -5,6 +5,7 @@ import android.database.Cursor
 import android.media.midi.MidiDeviceInfo
 import android.media.midi.MidiManager
 import android.net.Uri
+import android.hardware.usb.UsbManager
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
@@ -59,12 +60,16 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URL
 
 private enum class AppTab { LIBRARY, BROWSE, DEVICE, SETTINGS }
+
+private const val DOWNLOAD_MODE_VENDOR_ID = 0x4C4A
+private const val DOWNLOAD_MODE_PRODUCT_ID = 0x8057
 
 class MainActivity : ComponentActivity() {
     private val catalogRepository by lazy { FirmwareCatalogRepository(this) }
@@ -90,6 +95,8 @@ class MainActivity : ComponentActivity() {
     private var midiDevices by mutableStateOf<List<MidiDeviceInfo>>(emptyList())
     private var midiStatus by mutableStateOf("Connect the FM-1 by USB to identify it.")
     private var connectedDeviceId by mutableStateOf<Int?>(null)
+    private var connectedIdentity by mutableStateOf<String?>(null)
+    private var downloadModeChecking by mutableStateOf(false)
     private var midiConnection: AndroidMidiConnection? = null
 
     private val importFirmware = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -166,9 +173,12 @@ class MainActivity : ComponentActivity() {
                                     devices = midiDevices,
                                     status = midiStatus,
                                     connectedId = connectedDeviceId,
+                                    identity = connectedIdentity,
+                                    checkingDownloadMode = downloadModeChecking,
                                     onScan = { refreshMidiDevices() },
                                     onConnect = { connectToDevice(it) },
-                                    onDisconnect = { disconnectMidi() }
+                                    onDisconnect = { disconnectMidi() },
+                                    onRequestDownloadMode = { requestDownloadMode() }
                                 )
                                 AppTab.SETTINGS -> SettingsScreen(
                                     lastUpdated = catalogRepository.lastFetchedAt(),
@@ -309,6 +319,7 @@ class MainActivity : ComponentActivity() {
                 connectedDeviceId = info.id
                 withContext(Dispatchers.IO) { link.requestIdentity() }
             }.onSuccess { identity ->
+                connectedIdentity = identity
                 midiStatus = if (identity == null) "Connected, but no identity reply received."
                 else "Device answered: $identity"
             }.onFailure {
@@ -318,10 +329,53 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun requestDownloadMode() {
+        val identity = connectedIdentity ?: return
+        if (!identity.startsWith("FM-1", ignoreCase = true) &&
+            !identity.startsWith("MiniFM", ignoreCase = true)) {
+            midiStatus = "Download-mode test is limited to identified FM-1 devices. No command sent."
+            return
+        }
+        val link = midiConnection ?: run {
+            midiStatus = "MIDI connection is not open. No command sent."
+            return
+        }
+        if (downloadModeChecking) return
+        downloadModeChecking = true
+        midiStatus = "Sending the non-writing download-mode request…"
+        lifecycleScope.launch {
+            val sent = runCatching { link.requestDownloadMode() }
+            if (sent.isFailure) {
+                downloadModeChecking = false
+                midiStatus = "Could not send download-mode request: ${sent.exceptionOrNull()?.message}"
+                return@launch
+            }
+            midiStatus = "Request sent. Waiting for USB download-mode device (4C4A:8057)…"
+            val usbManager = getSystemService(USB_SERVICE) as? UsbManager
+            var detected = false
+            repeat(20) {
+                delay(500)
+                if (usbManager?.deviceList?.values?.any {
+                    it.vendorId == DOWNLOAD_MODE_VENDOR_ID && it.productId == DOWNLOAD_MODE_PRODUCT_ID
+                } == true) {
+                    detected = true
+                }
+            }
+            downloadModeChecking = false
+            if (detected) {
+                disconnectMidi()
+                midiStatus = "Download Mode confirmed: WL82 UBOOT1.00 (USB 4C4A:8057). No flash operation was performed."
+            } else {
+                midiStatus = "No download-mode USB device detected. The request was sent, but mode was not confirmed. No flash data was sent."
+            }
+        }
+    }
+
     private fun disconnectMidi() {
         midiConnection?.close()
         midiConnection = null
         connectedDeviceId = null
+        connectedIdentity = null
     }
 
     private fun openUrl(url: String) {
@@ -611,9 +665,12 @@ private fun DeviceScreen(
     devices: List<MidiDeviceInfo>,
     status: String,
     connectedId: Int?,
+    identity: String?,
+    checkingDownloadMode: Boolean,
     onScan: () -> Unit,
     onConnect: (MidiDeviceInfo) -> Unit,
-    onDisconnect: () -> Unit
+    onDisconnect: () -> Unit,
+    onRequestDownloadMode: () -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Device", "Connect your FM-1 over USB")
@@ -625,6 +682,15 @@ private fun DeviceScreen(
                 }
                 Text(status, color = Color(0xFFB8B1C7))
                 Button(onClick = onScan) { Text("Scan MIDI devices") }
+                if (connectedId != null && identity?.let {
+                        it.startsWith("FM-1", true) || it.startsWith("MiniFM", true)
+                    } == true) {
+                    Button(onClick = onRequestDownloadMode, enabled = !checkingDownloadMode) {
+                        Text(if (checkingDownloadMode) "Checking download mode…" else "Test download mode (no flashing)")
+                    }
+                    Text("Sends only the documented mode-switch SysEx. The app then checks for USB 4C4A:8057; it does not read or write flash.",
+                        color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
         LazyColumn(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
