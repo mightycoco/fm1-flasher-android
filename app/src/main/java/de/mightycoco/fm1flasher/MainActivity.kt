@@ -1,57 +1,89 @@
 package de.mightycoco.fm1flasher
 
+import android.content.Intent
+import android.database.Cursor
 import android.media.midi.MidiDeviceInfo
 import android.media.midi.MidiManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.HttpURLConnection
 import java.net.URL
 
+private enum class AppTab { LIBRARY, BROWSE, DEVICE, SETTINGS }
+
 class MainActivity : ComponentActivity() {
+    private val catalogRepository by lazy { FirmwareCatalogRepository(this) }
+    private var catalog by mutableStateOf<List<FirmwareEntry>>(emptyList())
+    private var catalogLoading by mutableStateOf(false)
+    private var catalogMessage by mutableStateOf<String?>(null)
+    private var selectedTab by mutableStateOf(AppTab.LIBRARY)
+    private var query by mutableStateOf("")
+    private var selectedFirmware by mutableStateOf<FirmwareEntry?>(null)
+    private var localFiles by mutableStateOf<List<File>>(emptyList())
     private var midiDevices by mutableStateOf<List<MidiDeviceInfo>>(emptyList())
-    private var midiStatus by mutableStateOf("Connect the FM-1 with a USB data cable, then scan for MIDI devices.")
-    private var downloadStatus by mutableStateOf<String?>(null)
-    private var firmwareUrl by mutableStateOf("")
-    private var downloading by mutableStateOf(false)
-    private var downloadedFile by mutableStateOf<String?>(null)
+    private var midiStatus by mutableStateOf("Connect the FM-1 by USB to identify it.")
     private var connectedDeviceId by mutableStateOf<Int?>(null)
     private var midiConnection: AndroidMidiConnection? = null
+
+    private val importFirmware = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importLocalFirmware(uri)
+    }
 
     private val midiCallback = object : MidiManager.DeviceCallback() {
         override fun onDeviceAdded(device: MidiDeviceInfo) = refreshMidiDevices()
         override fun onDeviceRemoved(device: MidiDeviceInfo) {
             if (connectedDeviceId == device.id) {
-                midiConnection?.close()
-                midiConnection = null
-                connectedDeviceId = null
-                midiStatus = "The MIDI device was disconnected."
+                disconnectMidi()
+                midiStatus = "FM-1 disconnected."
             }
             refreshMidiDevices()
         }
@@ -60,220 +92,416 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val midiManager = getSystemService(MIDI_SERVICE) as? MidiManager
-        midiManager?.registerDeviceCallback(midiCallback, null)
+        catalog = catalogRepository.loadCached()
+        refreshLocalFiles()
+        (getSystemService(MIDI_SERVICE) as? MidiManager)?.registerDeviceCallback(midiCallback, null)
         refreshMidiDevices()
-
         setContent {
             MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    Column(
-                        modifier = Modifier.fillMaxSize().padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Text("FM-1 Flasher", style = MaterialTheme.typography.headlineMedium)
-                        Text("Early development build", style = MaterialTheme.typography.labelLarge)
-                        Text(midiStatus, style = MaterialTheme.typography.bodyMedium)
-
-                        Button(onClick = { refreshMidiDevices() }) {
-                            Text("Scan MIDI devices")
-                        }
-
-                        Text("MIDI devices", style = MaterialTheme.typography.titleLarge)
-                        if (midiDevices.isEmpty()) {
-                            Text("No Android MIDI devices detected.")
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxWidth().height(220.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(midiDevices, key = { it.id }) { device ->
-                                    MidiDeviceCard(
-                                        device = device,
-                                        connected = connectedDeviceId == device.id,
-                                        onConnect = { connectToDevice(device) },
-                                        onDisconnect = { disconnectMidi() }
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = Color(0xFF111019),
+                    contentColor = Color(0xFFF4F0FA)
+                ) {
+                    Scaffold(
+                        containerColor = Color(0xFF111019),
+                        bottomBar = {
+                            NavigationBar(containerColor = Color(0xFF201D2B)) {
+                                AppTab.entries.forEach { tab ->
+                                    NavigationBarItem(
+                                        selected = selectedTab == tab,
+                                        onClick = {
+                                            selectedTab = tab
+                                            if (tab == AppTab.BROWSE) refreshCatalogIfNeeded()
+                                        },
+                                        icon = { Text(tab.label.first().toString()) },
+                                        label = { Text(tab.label) }
                                     )
                                 }
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text("Firmware package", style = MaterialTheme.typography.titleLarge)
-                        Text(
-                            "Paste a direct HTTPS link to an .fwsc file. This only downloads the file; it does not install it.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        OutlinedTextField(
-                            value = firmwareUrl,
-                            onValueChange = { firmwareUrl = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Firmware HTTPS URL") },
-                            singleLine = true
-                        )
-                        Button(
-                            enabled = !downloading && firmwareUrl.isNotBlank(),
-                            onClick = { downloadFirmware() }
-                        ) {
-                            Text(if (downloading) "Downloading…" else "Download firmware")
+                    ) { padding ->
+                        Column(Modifier.fillMaxSize().padding(padding)) {
+                            when (selectedTab) {
+                                AppTab.LIBRARY -> LibraryScreen(
+                                    files = localFiles,
+                                    onBrowse = { selectedTab = AppTab.BROWSE; refreshCatalogIfNeeded() },
+                                    onImport = { importFirmware.launch(arrayOf("application/octet-stream", "*/*")) }
+                                )
+                                AppTab.BROWSE -> BrowseScreen(
+                                    entries = catalog.filter {
+                                        query.isBlank() || listOf(it.name, it.maker, it.description, it.version, it.tags.joinToString(" "))
+                                            .any { value -> value.contains(query, ignoreCase = true) }
+                                    },
+                                    query = query,
+                                    onQueryChange = { query = it },
+                                    loading = catalogLoading,
+                                    message = catalogMessage,
+                                    canRefresh = catalogRepository.shouldRefresh(),
+                                    onRefresh = { refreshCatalog(force = true) },
+                                    onSelect = { selectedFirmware = it }
+                                )
+                                AppTab.DEVICE -> DeviceScreen(
+                                    devices = midiDevices,
+                                    status = midiStatus,
+                                    connectedId = connectedDeviceId,
+                                    onScan = { refreshMidiDevices() },
+                                    onConnect = { connectToDevice(it) },
+                                    onDisconnect = { disconnectMidi() }
+                                )
+                                AppTab.SETTINGS -> SettingsScreen()
+                            }
                         }
-                        if (downloading) CircularProgressIndicator()
-                        downloadedFile?.let {
-                            Text("Saved locally: $it", style = MaterialTheme.typography.bodySmall)
+                    }
+                    selectedFirmware?.let { firmware ->
+                        FirmwareDetailsDialog(firmware, onDismiss = { selectedFirmware = null }) {
+                            openUrl(it)
                         }
-                        downloadStatus?.let {
-                            Text(it, style = MaterialTheme.typography.bodyMedium)
-                        }
-                        Text(
-                            "This build can probe the MIDI identity only. Flash reading, backup, package validation and writing are not implemented.",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
                     }
                 }
             }
         }
+        if (catalog.isEmpty()) refreshCatalog(force = true)
+    }
+
+    private fun refreshCatalogIfNeeded() {
+        if (catalogRepository.shouldRefresh()) refreshCatalog(force = true)
+    }
+
+    private fun refreshCatalog(force: Boolean) {
+        if (catalogLoading) return
+        if (!force || !catalogRepository.shouldRefresh()) {
+            if (catalog.isEmpty()) catalog = catalogRepository.loadCached()
+            return
+        }
+        catalogLoading = true
+        catalogMessage = "Checking The Firmware Hub catalogue…"
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { catalogRepository.refresh() } }
+            catalogLoading = false
+            result.onSuccess {
+                catalog = it
+                catalogMessage = "Updated catalogue · ${it.size} firmwares"
+            }.onFailure {
+                catalogMessage = "Could not update catalogue: ${it.message ?: "network error"}"
+                if (catalog.isEmpty()) catalog = catalogRepository.loadCached()
+            }
+        }
+    }
+
+    private fun refreshLocalFiles() {
+        val folder = File(filesDir, "firmware").apply { mkdirs() }
+        localFiles = folder.listFiles()?.filter { it.isFile && it.extension.equals("fwsc", true) }
+            ?.sortedByDescending { it.lastModified() }.orEmpty()
+    }
+
+    private fun importLocalFirmware(uri: Uri) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = displayName(uri).replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    require(name.endsWith(".fwsc", true)) { "Please select an .fwsc firmware package." }
+                    val destination = File(File(filesDir, "firmware").apply { mkdirs() }, name)
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        destination.outputStream().buffered().use { output -> input.copyTo(output) }
+                    } ?: error("Could not read the selected file.")
+                    destination
+                }
+            }
+            result.onSuccess {
+                refreshLocalFiles()
+            }.onFailure {
+                catalogMessage = "Import failed: ${it.message}"
+            }
+        }
+    }
+
+    private fun displayName(uri: Uri): String {
+        var name = "firmware.fwsc"
+        val cursor: Cursor? = contentResolver.query(uri, null, null, null, null)
+        cursor?.use {
+            if (it.moveToFirst()) {
+                val index = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) name = it.getString(index) ?: name
+            }
+        }
+        return name
     }
 
     private fun refreshMidiDevices() {
         val manager = getSystemService(MIDI_SERVICE) as? MidiManager ?: return
-        midiDevices = manager.devices.sortedBy { it.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "" }
+        midiDevices = manager.devices.sortedBy {
+            it.properties.getString(MidiDeviceInfo.PROPERTY_NAME).orEmpty()
+        }
         if (connectedDeviceId == null) {
-            midiStatus = if (midiDevices.isEmpty()) {
-                "No MIDI devices are currently visible to Android."
-            } else {
-                "Android reports ${midiDevices.size} MIDI device(s). Connect one to request its identity."
-            }
+            midiStatus = if (midiDevices.isEmpty()) "No MIDI devices detected. Connect the FM-1 with a USB data cable."
+            else "${midiDevices.size} MIDI device(s) detected."
         }
     }
 
     private fun connectToDevice(info: MidiDeviceInfo) {
         lifecycleScope.launch {
-            midiStatus = "Opening MIDI device…"
-            disconnectMidi(updateStatus = false)
-            val result = runCatching {
+            midiStatus = "Opening MIDI connection…"
+            disconnectMidi()
+            runCatching {
                 val link = AndroidMidiConnection.open(this@MainActivity, info)
                 midiConnection = link
                 connectedDeviceId = info.id
-                val identity = withContext(Dispatchers.IO) { link.requestIdentity() }
-                identity
-            }
-            result.onSuccess { identity ->
-                midiStatus = if (identity == null) {
-                    "MIDI ports opened, but the device did not answer the FM-1 identity request. No flash commands were sent."
-                } else {
-                    "Device answered: $identity. Identity only; no flash data was read or changed."
-                }
+                withContext(Dispatchers.IO) { link.requestIdentity() }
+            }.onSuccess { identity ->
+                midiStatus = if (identity == null) "Connected, but no identity reply received."
+                else "Device answered: $identity"
             }.onFailure {
-                midiConnection?.close()
-                midiConnection = null
-                connectedDeviceId = null
-                midiStatus = "MIDI connection failed: ${it.message ?: "unknown error"}"
+                disconnectMidi()
+                midiStatus = "Connection failed: ${it.message}"
             }
         }
     }
 
-    private fun disconnectMidi(updateStatus: Boolean = true) {
+    private fun disconnectMidi() {
         midiConnection?.close()
         midiConnection = null
         connectedDeviceId = null
-        if (updateStatus) midiStatus = "MIDI device disconnected."
     }
 
-    private fun downloadFirmware() {
-        val parsed = runCatching { URL(firmwareUrl.trim()) }.getOrNull()
-        if (parsed == null || parsed.protocol != "https") {
-            downloadStatus = "Please enter a valid HTTPS URL."
-            return
-        }
-
-        downloading = true
-        downloadedFile = null
-        downloadStatus = null
-        lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val connection = (parsed.openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 15_000
-                        readTimeout = 30_000
-                        instanceFollowRedirects = true
-                        requestMethod = "GET"
-                    }
-                    var target: File? = null
-                    try {
-                        connection.connect()
-                        check(connection.url.protocol == "https") { "Redirected away from HTTPS; download refused." }
-                        check(connection.responseCode in 200..299) { "HTTP ${connection.responseCode}" }
-                        val declaredLength = connection.contentLengthLong
-                        check(declaredLength <= MAX_FIRMWARE_BYTES) { "File exceeds the 32 MiB download limit." }
-
-                        val downloaded = File(cacheDir, "firmware-${System.currentTimeMillis()}.fwsc")
-                        target = downloaded
-                        var total = 0L
-                        connection.inputStream.use { input ->
-                            downloaded.outputStream().buffered().use { output ->
-                                val buffer = ByteArray(16 * 1024)
-                                while (true) {
-                                    val count = input.read(buffer)
-                                    if (count < 0) break
-                                    total += count
-                                    check(total <= MAX_FIRMWARE_BYTES) { "File exceeds the 32 MiB download limit." }
-                                    output.write(buffer, 0, count)
-                                }
-                            }
-                        }
-                        check(downloaded.length() > 0) { "Downloaded file is empty." }
-                        downloaded
-                    } catch (failure: Throwable) {
-                        target?.delete()
-                        throw failure
-                    } finally {
-                        connection.disconnect()
-                    }
-                }
-            }
-            downloading = false
-            result.onSuccess {
-                downloadedFile = it.name
-                downloadStatus = "Download complete. Stored privately; package contents have not yet been validated or installed."
-            }.onFailure {
-                downloadStatus = "Download failed: ${it.message ?: "unknown error"}"
-            }
-        }
+    private fun openUrl(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
 
     override fun onDestroy() {
-        disconnectMidi(updateStatus = false)
+        disconnectMidi()
         (getSystemService(MIDI_SERVICE) as? MidiManager)?.unregisterDeviceCallback(midiCallback)
         super.onDestroy()
     }
+}
 
-    companion object {
-        private const val MAX_FIRMWARE_BYTES = 32L * 1024L * 1024L
+private val AppTab.label: String
+    get() = when (this) {
+        AppTab.LIBRARY -> "Library"
+        AppTab.BROWSE -> "Browse"
+        AppTab.DEVICE -> "Device"
+        AppTab.SETTINGS -> "Settings"
+    }
+
+@Composable
+private fun ScreenHeader(title: String, subtitle: String? = null) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp)) {
+        Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        if (subtitle != null) Text(subtitle, color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodyMedium)
     }
 }
 
-@androidx.compose.runtime.Composable
-private fun MidiDeviceCard(
-    device: MidiDeviceInfo,
-    connected: Boolean,
-    onConnect: () -> Unit,
-    onDisconnect: () -> Unit
-) {
-    val properties = device.properties
-    val name = properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "Unnamed MIDI device"
-    val manufacturer = properties.getString(MidiDeviceInfo.PROPERTY_MANUFACTURER).orEmpty()
-    val product = properties.getString(MidiDeviceInfo.PROPERTY_PRODUCT).orEmpty()
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(name, style = MaterialTheme.typography.titleMedium)
-            if (manufacturer.isNotBlank()) Text("Manufacturer: $manufacturer")
-            if (product.isNotBlank()) Text("Product: $product")
-            Text("App-to-device ports: ${device.inputPortCount} · Device-to-app ports: ${device.outputPortCount}")
-            Text("Device ID: ${device.id}", style = MaterialTheme.typography.labelSmall)
-            Button(onClick = if (connected) onDisconnect else onConnect) {
-                Text(if (connected) "Disconnect" else "Connect and identify")
+@Composable
+private fun LibraryScreen(files: List<File>, onBrowse: () -> Unit, onImport: () -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader("FM-1 Library", "Your firmware collection")
+        Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            StatTile(files.size.toString(), "Local packages", Modifier.weight(1f))
+            StatTile("Offline", "Ready anytime", Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth().padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onClick = onBrowse, modifier = Modifier.weight(1f)) { Text("Browse firmware") }
+            OutlinedButton(onClick = onImport) { Text("Import .fwsc") }
+        }
+        if (files.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("♫", style = MaterialTheme.typography.displayLarge, color = Color(0xFF9D78FF))
+                    Text("Your library is empty", style = MaterialTheme.typography.titleLarge)
+                    Text("Browse the catalogue or import a firmware package to keep it on this device.", color = Color(0xFFB8B1C7))
+                    Button(onClick = onBrowse) { Text("Explore firmwares") }
+                }
+            }
+        } else {
+            LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(files, key = { it.name }) { file ->
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF242130))) {
+                        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF39304F)), contentAlignment = Alignment.Center) {
+                                Text("♫", style = MaterialTheme.typography.headlineLarge, color = Color(0xFFB89AFF))
+                            }
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text(file.nameWithoutExtension, fontWeight = FontWeight.SemiBold)
+                                Text("${file.length() / 1024} KB · Local file", color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text("LOCAL", color = Color(0xFF62D6A0), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun StatTile(value: String, label: String, modifier: Modifier = Modifier) {
+    Card(modifier, colors = CardDefaults.cardColors(containerColor = Color(0xFF242130))) {
+        Column(Modifier.padding(14.dp)) {
+            Text(value, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(label, color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BrowseScreen(
+    entries: List<FirmwareEntry>,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    loading: Boolean,
+    message: String?,
+    canRefresh: Boolean,
+    onRefresh: () -> Unit,
+    onSelect: (FirmwareEntry) -> Unit
+) {
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader("Browse firmware", "The Firmware Hub · 490+ projects")
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            placeholder = { Text("Search firmwares…") },
+            singleLine = true,
+            shape = RoundedCornerShape(18.dp)
+        )
+        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(selected = query.isBlank(), onClick = { onQueryChange("") }, label = { Text("All") })
+            Text("${entries.size} results", color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onRefresh, enabled = !loading && canRefresh) { Text(if (loading) "Updating…" else "Refresh") }
+        }
+        if (loading) LinearLoading()
+        if (message != null) Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+        LazyColumn(
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(entries, key = { it.id }) { firmware -> FirmwareCard(firmware, onClick = { onSelect(firmware) }) }
+        }
+        Text(
+            "Catalogue: The Firmware Hub · thefirmwarehub.com · Catalogue data CC BY 4.0. Firmware artwork and descriptions belong to their makers.",
+            Modifier.fillMaxWidth().padding(14.dp),
+            color = Color(0xFF8F899D),
+            style = MaterialTheme.typography.labelSmall
+        )
+    }
+}
+
+@Composable
+private fun LinearLoading() {
+    CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp), color = Color(0xFFB89AFF), strokeWidth = 2.dp)
+}
+
+@Composable
+private fun FirmwareCard(firmware: FirmwareEntry, onClick: () -> Unit) {
+    Card(
+        onClick = onClick,
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF242130)),
+        shape = RoundedCornerShape(18.dp)
+    ) {
+        Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (firmware.imageUrl != null) {
+                AsyncImage(
+                    model = firmware.imageUrl,
+                    contentDescription = "Artwork for ${firmware.name}",
+                    modifier = Modifier.size(104.dp).clip(RoundedCornerShape(13.dp)),
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                )
+            } else {
+                Box(Modifier.size(104.dp).clip(RoundedCornerShape(13.dp)).background(Color(0xFF39304F)), contentAlignment = Alignment.Center) {
+                    Text("♫", style = MaterialTheme.typography.displaySmall, color = Color(0xFFB89AFF))
+                }
+            }
+            Column(Modifier.weight(1f).padding(start = 13.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(firmware.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(firmware.maker, color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodyMedium)
+                if (firmware.description.isNotBlank()) {
+                    Text(firmware.description, color = Color(0xFFD4CEDF), style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                }
+                Text(
+                    listOfNotNull(firmware.version.takeIf(String::isNotBlank)?.let { "v$it" }, firmware.licence).joinToString(" · "),
+                    color = Color(0xFFB89AFF),
+                    style = MaterialTheme.typography.labelSmall
+                )
+                Text("View details  ›", color = Color(0xFF69D8AA), style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FirmwareDetailsDialog(firmware: FirmwareEntry, onDismiss: () -> Unit, openUrl: (String) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(firmware.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                firmware.imageUrl?.let {
+                    AsyncImage(it, contentDescription = "${firmware.name} artwork", modifier = Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(12.dp)), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                }
+                Text("Maker: ${firmware.maker}")
+                if (firmware.version.isNotBlank()) Text("Version: ${firmware.version}")
+                firmware.identity?.let { Text("Device identity: $it") }
+                firmware.licence?.let { Text("Licence: $it") }
+                if (firmware.description.isNotBlank()) Text(firmware.description)
+                Text("Artwork and maker description are credited to the firmware author.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                firmware.projectUrl?.let(openUrl)
+                onDismiss()
+            }, enabled = firmware.projectUrl?.startsWith("https://") == true) { Text("Open project") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+@Composable
+private fun DeviceScreen(
+    devices: List<MidiDeviceInfo>,
+    status: String,
+    connectedId: Int?,
+    onScan: () -> Unit,
+    onConnect: (MidiDeviceInfo) -> Unit,
+    onDisconnect: () -> Unit
+) {
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader("Device", "Connect your FM-1 over USB")
+        Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF242130))) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(9.dp).clip(CircleShape).background(if (connectedId != null) Color(0xFF62D6A0) else Color(0xFF8F899D)))
+                    Text(if (connectedId != null) " Connected" else " Not connected", fontWeight = FontWeight.SemiBold)
+                }
+                Text(status, color = Color(0xFFB8B1C7))
+                Button(onClick = onScan) { Text("Scan MIDI devices") }
+            }
+        }
+        LazyColumn(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(devices, key = { it.id }) { device ->
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF242130))) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(device.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "MIDI device", fontWeight = FontWeight.Bold)
+                        Text(device.properties.getString(MidiDeviceInfo.PROPERTY_MANUFACTURER).orEmpty(), color = Color(0xFFB8B1C7))
+                        Button(onClick = if (connectedId == device.id) onDisconnect else ({ onConnect(device) })) {
+                            Text(if (connectedId == device.id) "Disconnect" else "Connect and identify")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen() {
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader("Settings", "App and catalogue")
+        Text("Firmware files are stored in the app's private storage.", Modifier.padding(horizontal = 20.dp))
+        Text("The Firmware Hub catalogue is refreshed at most once per 24 hours.", Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+        Text("Catalogue data is attributed to The Firmware Hub under CC BY 4.0. Firmware artwork and descriptions remain the property of their makers.", Modifier.padding(horizontal = 20.dp))
+        Text("Firmware list: The Firmware Hub – https://thefirmwarehub.com", Modifier.padding(20.dp), color = Color(0xFFB89AFF))
     }
 }
