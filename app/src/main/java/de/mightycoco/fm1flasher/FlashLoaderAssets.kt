@@ -16,8 +16,11 @@ internal object FlashLoaderAssets {
 
     private fun verified(encoded: String, expected: String): ByteArray {
         val bytes = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
-        val digest = java.security.MessageDigest.getInstance("SHA-1").digest(bytes)
-            .joinToString("") { "%02x".format(it) }
+        // GitHub's file SHA is the Git blob SHA-1, including its canonical header.
+        val digestEngine = java.security.MessageDigest.getInstance("SHA-1")
+        digestEngine.update(("blob " + bytes.size + "\u0000").toByteArray(Charsets.US_ASCII))
+        digestEngine.update(bytes)
+        val digest = digestEngine.digest().joinToString("") { "%02x".format(it) }
         check(digest == expected) { "Bundled M-Flasher loader integrity check failed." }
         return bytes
     }
