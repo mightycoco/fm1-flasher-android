@@ -150,7 +150,7 @@ class MainActivity : ComponentActivity() {
                                     onConnect = { connectToDevice(it) },
                                     onDisconnect = { disconnectMidi() }
                                 )
-                                AppTab.SETTINGS -> SettingsScreen()
+                                AppTab.SETTINGS -> SettingsScreen(onOpenHub = { openUrl(FirmwareCatalogRepository.HUB_URL) })
                             }
                         }
                     }
@@ -501,12 +501,15 @@ private fun DeviceScreen(
 }
 
 @Composable
-private fun SettingsScreen() {
+private fun SettingsScreen(onOpenHub: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Settings", "App and catalogue")
         Text("Firmware files are stored in the app's private storage.", Modifier.padding(horizontal = 20.dp))
         Text("The Firmware Hub catalogue is refreshed at most once per 24 hours.", Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
         Text("Catalogue data is attributed to The Firmware Hub under CC BY 4.0. Firmware artwork and descriptions remain the property of their makers.", Modifier.padding(horizontal = 20.dp))
-        Text("Firmware list: The Firmware Hub – https://thefirmwarehub.com", Modifier.padding(20.dp), color = Color(0xFFB89AFF))
+        TextButton(onClick = onOpenHub) {
+            Text("The Firmware Hub · thefirmwarehub.com ↗", color = Color(0xFFB89AFF))
+        }
+        Text("Catalogue data is displayed in a mobile layout; the catalogue itself is not modified.", Modifier.padding(horizontal = 20.dp), color = Color(0xFF8F899D), style = MaterialTheme.typography.bodySmall)
     }
 }
