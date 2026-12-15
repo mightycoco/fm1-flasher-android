@@ -202,10 +202,11 @@ class MainActivity : ComponentActivity() {
                         val declaredLength = connection.contentLengthLong
                         check(declaredLength <= MAX_FIRMWARE_BYTES) { "File exceeds the 32 MiB download limit." }
 
-                        target = File(cacheDir, "firmware-${System.currentTimeMillis()}.fwsc")
+                        val downloaded = File(cacheDir, "firmware-${System.currentTimeMillis()}.fwsc")
+                        target = downloaded
                         var total = 0L
                         connection.inputStream.use { input ->
-                            target.outputStream().buffered().use { output ->
+                            downloaded.outputStream().buffered().use { output ->
                                 val buffer = ByteArray(16 * 1024)
                                 while (true) {
                                     val count = input.read(buffer)
@@ -216,8 +217,8 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        check(target.length() > 0) { "Downloaded file is empty." }
-                        target
+                        check(downloaded.length() > 0) { "Downloaded file is empty." }
+                        downloaded
                     } catch (failure: Throwable) {
                         target?.delete()
                         throw failure
