@@ -695,6 +695,7 @@ private fun DeviceScreen(
             }
         }
         LazyColumn(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item { FlashMapPanel(snapshot = null) }
             items(devices, key = { it.id }) { device ->
                 Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF242130))) {
                     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
