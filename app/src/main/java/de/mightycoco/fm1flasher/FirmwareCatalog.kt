@@ -34,6 +34,8 @@ class FirmwareCatalogRepository(private val context: Context) {
     fun lastFetchedAt(): Long = preferences.getLong(KEY_FETCHED_AT, 0L)
 
     fun shouldRefresh(): Boolean {
+        val raw = preferences.getString(KEY_JSON, null)
+        if (raw.isNullOrBlank() || loadCached().isEmpty()) return true
         val lastFetch = lastFetchedAt()
         return lastFetch == 0L || System.currentTimeMillis() - lastFetch >= ONE_DAY_MS
     }
@@ -54,10 +56,12 @@ class FirmwareCatalogRepository(private val context: Context) {
             check(raw.toByteArray().size <= MAX_CATALOG_BYTES) { "Catalogue exceeds the 8 MiB limit." }
             val parsed = parse(raw)
             check(parsed.isNotEmpty()) { "The catalogue contained no firmware entries." }
-            preferences.edit()
-                .putString(KEY_JSON, raw)
-                .putLong(KEY_FETCHED_AT, System.currentTimeMillis())
-                .apply()
+            check(
+                preferences.edit()
+                    .putString(KEY_JSON, raw)
+                    .putLong(KEY_FETCHED_AT, System.currentTimeMillis())
+                    .commit()
+            ) { "Could not save the downloaded catalogue locally." }
             return parsed
         } finally {
             connection.disconnect()
