@@ -11,7 +11,9 @@ The app now has a first pass at its intended structure:
 - **Device:** USB-MIDI device discovery and the read-only firmware identity request.
 - **Settings:** catalogue refresh and attribution information.
 
-The catalogue is read from `https://thefirmwarehub.com/catalog.json`, with a descriptive User-Agent and a maximum refresh frequency of once per 24 hours. Cached catalogue data remains available offline. The catalogue's compilation is CC BY 4.0; firmware artwork and maker-authored descriptions remain the property of their respective authors. The app credits The Firmware Hub and displays maker names.
+The catalogue is read from `https://thefirmwarehub.com/catalog.json`, with a descriptive User-Agent and an 8 MiB size limit. The raw JSON is stored in app-private SharedPreferences together with the last successful fetch timestamp. On app launch, the cached catalogue is loaded immediately; a background refresh runs only when the cache is missing, invalid, or at least 24 hours old. Settings provides a manual **Force reload online catalogue** action that bypasses the age check. A failed download or invalid response leaves the previous cache untouched.
+
+Firmware artwork thumbnails are cached separately on disk by Coil (up to 150 MiB), so previously viewed artwork can be reused offline. The catalogue's compilation is CC BY 4.0; firmware artwork and maker-authored descriptions remain the property of their respective authors. The app credits The Firmware Hub and displays maker names.
 
 **Not implemented yet:** downloading a selected catalogue package into the library, package SHA-256 verification, backup/read-flash, and firmware writing. The Flash action is intentionally absent until those steps are implemented and tested.
 
