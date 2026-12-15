@@ -101,6 +101,9 @@ internal class UsbFlashBackup(
             val activeVersion = identity.copyOfRange(4, 7).toString(Charsets.US_ASCII).trim('\u0000')
 
             onProgress("Checking flash presence and chip identity…")
+            // Clear the loader's previous error before the out-of-range probe,
+            // exactly as the reference implementation does.
+            call(usb, LAST_ERROR, byteArrayOf())
             runCatching { usb.execute(cdb(READ_FLASH, be32(0) + be16(32)), dataInLength = 32) }
             val errorState = call(usb, LAST_ERROR, byteArrayOf())
             check((errorState[0].toInt() and 0xFF) != OUT_OF_RANGE) {
