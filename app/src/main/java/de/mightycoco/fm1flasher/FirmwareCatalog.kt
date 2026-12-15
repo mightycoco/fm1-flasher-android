@@ -125,7 +125,10 @@ class FirmwareCatalogRepository(private val context: Context) {
         } finally {
             apiConnection.disconnect()
         }
-        check(releaseJson.optString("tag_name") == decodedTag) { "GitHub returned a different release tag." }
+        check(releaseJson.optString("tag_name") == decodedTag &&
+            releaseJson.optString("html_url") == entry.releaseUrl) {
+            "GitHub release does not match the selected repository and tag."
+        }
         val assets = releaseJson.optJSONArray("assets") ?: error("GitHub release has no assets.")
         val matcher = entry.assetPattern?.let {
             runCatching { Regex(it) }.getOrElse { error("Invalid package filename pattern in catalogue.") }
