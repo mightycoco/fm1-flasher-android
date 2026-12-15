@@ -1,6 +1,12 @@
 package de.mightycoco.fm1flasher
 
 import android.content.Intent
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
+import android.os.Build
 import android.database.Cursor
 import android.media.midi.MidiDeviceInfo
 import android.media.midi.MidiManager
@@ -98,6 +104,34 @@ class MainActivity : ComponentActivity() {
     private var connectedIdentity by mutableStateOf<String?>(null)
     private var downloadModeChecking by mutableStateOf(false)
     private var midiConnection: AndroidMidiConnection? = null
+    private var usbFlashDevice by mutableStateOf<UsbDevice?>(null)
+    private var backupRunning by mutableStateOf(false)
+    private var backupMessage by mutableStateOf<String?>(null)
+    private var backupResult by mutableStateOf<FlashBackupResult?>(null)
+    private var pendingExportFile: File? = null
+    private val usbPermissionAction = "de.mightycoco.fm1flasher.USB_PERMISSION"
+
+    private val usbPermissionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != usbPermissionAction) return
+            @Suppress("DEPRECATION")
+            val device = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE) as? UsbDevice
+            }
+            val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+            if (device != null && granted) runFlashBackup(device)
+            else backupMessage = "USB permission was not granted."
+        }
+    }
+
+    private val exportDump = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) copyBackupTo(uri)
+    }
+    private val exportMetadata = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) copyBackupTo(uri)
+    }
 
     private val importFirmware = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importLocalFirmware(uri)
@@ -121,6 +155,10 @@ class MainActivity : ComponentActivity() {
         refreshLocalFiles()
         (getSystemService(MIDI_SERVICE) as? MidiManager)?.registerDeviceCallback(midiCallback, null)
         refreshMidiDevices()
+        refreshUsbFlashDevice()
+        val usbFilter = IntentFilter(usbPermissionAction)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbPermissionReceiver, usbFilter, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(usbPermissionReceiver, usbFilter)
         setContent {
             MaterialTheme {
                 Surface(
@@ -175,10 +213,17 @@ class MainActivity : ComponentActivity() {
                                     connectedId = connectedDeviceId,
                                     identity = connectedIdentity,
                                     checkingDownloadMode = downloadModeChecking,
-                                    onScan = { refreshMidiDevices() },
+                                    flashDeviceAvailable = usbFlashDevice != null,
+                                    backupRunning = backupRunning,
+                                    backupMessage = backupMessage,
+                                    backupResult = backupResult,
+                                    onScan = { refreshMidiDevices(); refreshUsbFlashDevice() },
                                     onConnect = { connectToDevice(it) },
                                     onDisconnect = { disconnectMidi() },
-                                    onRequestDownloadMode = { requestDownloadMode() }
+                                    onRequestDownloadMode = { requestDownloadMode() },
+                                    onReadBackup = { requestFlashBackup() },
+                                    onExportDump = { exportFlashDump() },
+                                    onExportMetadata = { exportFlashMetadata() }
                                 )
                                 AppTab.SETTINGS -> SettingsScreen(
                                     lastUpdated = catalogRepository.lastFetchedAt(),
@@ -365,6 +410,7 @@ class MainActivity : ComponentActivity() {
             downloadModeChecking = false
             if (detected) {
                 disconnectMidi()
+                refreshUsbFlashDevice()
                 midiStatus = "Download Mode confirmed: WL82 UBOOT1.00 (USB 4C4A:8057). No flash operation was performed."
             } else {
                 midiStatus = "No download-mode USB device detected. The request was sent, but mode was not confirmed. No flash data was sent."
@@ -379,12 +425,93 @@ class MainActivity : ComponentActivity() {
         connectedIdentity = null
     }
 
+    private fun refreshUsbFlashDevice() {
+        val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
+        usbFlashDevice = UsbMassStorageTransport.findDevice(manager)
+    }
+
+    private fun requestFlashBackup() {
+        if (backupRunning) return
+        val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
+        val device = UsbMassStorageTransport.findDevice(manager)
+        if (device == null) {
+            usbFlashDevice = null
+            backupMessage = "No FM-1 download-mode USB device (4C4A:8057) is connected."
+            return
+        }
+        usbFlashDevice = device
+        if (manager.hasPermission(device)) {
+            runFlashBackup(device)
+        } else {
+            backupMessage = "Waiting for Android USB permission…"
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val permissionIntent = PendingIntent.getBroadcast(
+                this, 0, Intent(usbPermissionAction).setPackage(packageName), flags
+            )
+            manager.requestPermission(device, permissionIntent)
+        }
+    }
+
+    private fun runFlashBackup(device: UsbDevice) {
+        if (backupRunning) return
+        val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
+        backupRunning = true
+        backupMessage = "Starting read-only flash backup…"
+        backupResult = null
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    UsbFlashBackup(manager, device, File(filesDir, "backups")) { progress ->
+                        runOnUiThread { backupMessage = progress }
+                    }.run()
+                }
+            }
+            backupRunning = false
+            result.onSuccess {
+                backupResult = it
+                backupMessage = "Verified backup saved: " + it.dumpFile.name
+            }.onFailure {
+                backupMessage = "Backup failed: " + (it.message ?: "unknown error")
+            }
+        }
+    }
+
+    private fun exportFlashDump() {
+        val file = backupResult?.dumpFile ?: return
+        pendingExportFile = file
+        exportDump.launch(file.name)
+    }
+
+    private fun exportFlashMetadata() {
+        val file = backupResult?.metadataFile ?: return
+        pendingExportFile = file
+        exportMetadata.launch(file.name)
+    }
+
+    private fun copyBackupTo(uri: Uri) {
+        val source = pendingExportFile ?: return
+        pendingExportFile = null
+        lifecycleScope.launch {
+            val copied = withContext(Dispatchers.IO) {
+                runCatching {
+                    contentResolver.openOutputStream(uri)?.use { output ->
+                        source.inputStream().buffered().use { input -> input.copyTo(output) }
+                    } ?: error("Could not open the selected destination.")
+                }
+            }
+            backupMessage = if (copied.isSuccess) "Exported " + source.name else
+                "Export failed: " + (copied.exceptionOrNull()?.message ?: "unknown error")
+        }
+    }
+
     private fun openUrl(url: String) {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
 
     override fun onDestroy() {
         disconnectMidi()
+        runCatching { unregisterReceiver(usbPermissionReceiver) }
         (getSystemService(MIDI_SERVICE) as? MidiManager)?.unregisterDeviceCallback(midiCallback)
         super.onDestroy()
     }
@@ -668,10 +795,17 @@ private fun DeviceScreen(
     connectedId: Int?,
     identity: String?,
     checkingDownloadMode: Boolean,
+    flashDeviceAvailable: Boolean,
+    backupRunning: Boolean,
+    backupMessage: String?,
+    backupResult: FlashBackupResult?,
     onScan: () -> Unit,
     onConnect: (MidiDeviceInfo) -> Unit,
     onDisconnect: () -> Unit,
-    onRequestDownloadMode: () -> Unit
+    onRequestDownloadMode: () -> Unit,
+    onReadBackup: () -> Unit,
+    onExportDump: () -> Unit,
+    onExportMetadata: () -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Device", "Connect your FM-1 over USB")
@@ -691,6 +825,25 @@ private fun DeviceScreen(
                     }
                     Text("Sends only the documented mode-switch SysEx. The app then checks for USB 4C4A:8057; it does not read or write flash.",
                         color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+                }
+                if (flashDeviceAvailable) {
+                    Button(onClick = onReadBackup, enabled = !backupRunning) {
+                        if (backupRunning) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Text("Read-only flash backup")
+                    }
+                    Text("Reads the 1 MiB flash twice and compares the chip CRC32. The loader is uploaded to RAM only; flash contents are not programmed.",
+                        color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+                }
+                if (backupMessage != null) {
+                    Text(backupMessage, color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+                }
+                backupResult?.let { result ->
+                    Text("Verified: " + result.bytes / 1024 + " KiB · SHA-256 " + result.sha256,
+                        color = Color(0xFF62D6A0), style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onExportDump) { Text("Export .bin") }
+                        OutlinedButton(onClick = onExportMetadata) { Text("Export .json") }
+                    }
                 }
             }
         }
