@@ -1,44 +1,36 @@
 # FM-1 Flasher for Android
 
-An Android companion for the M-VAVE FM-1, built around the USB-MIDI route documented by [M-Flasher](https://github.com/jvitkauskas/m-flasher).
+An Android companion for the M-VAVE FM-1, built with Kotlin and Jetpack Compose.
 
-**Status: early development.** The current app discovers Android MIDI devices, opens a MIDI input/output port pair, sends the read-only identity request, and can download a firmware package from a user-supplied HTTPS URL. It does not yet read flash, create backups, validate firmware packages, or write firmware. Do not treat this build as a flasher.
+## Current status
 
-## Why USB MIDI?
+The app now has a first pass at its intended structure:
 
-The FM-1's ROM download mode is a USB mass-storage device using vendor-specific SCSI commands. Android does not expose that path as conveniently as a desktop operating system. M-Flasher's experimental web version instead uses USB MIDI and a small RAM helper. This project will investigate and implement that route natively with Android's MIDI API.
+- **Library:** local `.fwsc` files imported from Android's file picker and kept in app-private storage.
+- **Browse:** catalogue browser for The Firmware Hub, with search, firmware artwork, maker, version, licence and description.
+- **Device:** USB-MIDI device discovery and the read-only firmware identity request.
+- **Settings:** catalogue refresh and attribution information.
 
-The upstream project documents the protocol and its safety rules:
-- [How it works](https://github.com/jvitkauskas/m-flasher/blob/main/docs/development.md)
-- [Safety rules](https://github.com/jvitkauskas/m-flasher/blob/main/docs/safety.md)
-- [Web MIDI protocol implementation](https://github.com/jvitkauskas/m-flasher/tree/main/web/lib)
+The catalogue is read from `https://thefirmwarehub.com/catalog.json`, with a descriptive User-Agent and a maximum refresh frequency of once per 24 hours. Cached catalogue data remains available offline. The catalogue's compilation is CC BY 4.0; firmware artwork and maker-authored descriptions remain the property of their respective authors. The app credits The Firmware Hub and displays maker names.
+
+**Not implemented yet:** downloading a selected catalogue package into the library, package SHA-256 verification, backup/read-flash, and firmware writing. The Flash action is intentionally absent until those steps are implemented and tested.
 
 ## Build
 
-- Android Studio with Android SDK 36
+- Android SDK 36
 - JDK 17
-- Gradle 8.11.1 or compatible
-
-From the project root:
+- Gradle 8.11.1
 
 ```sh
 gradle assembleDebug
 ```
 
-The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+## Firmware Hub attribution
 
-## Current scope
+Firmware list: The Firmware Hub – https://thefirmwarehub.com
 
-1. Discover USB-MIDI devices exposed by Android's `MidiManager`.
-2. Open MIDI ports and send the upstream protocol's read-only identity request.
-3. Download a firmware package over HTTPS to app-private storage (32 MiB cap).
-4. Next: implement info, flash reads, CRC verification and backup export.
-5. Only after protocol parity and backup verification: implement guarded write operations.
+Catalogue compilation: CC BY 4.0. Firmware artwork, descriptions and firmware packages belong to their respective makers and retain their own licences. This app does not claim ownership of those materials.
 
 ## Safety
 
-No flash-writing command is implemented in this initial version. Firmware downloads are stored locally; the app does not upload them anywhere. Never experiment with firmware writes without a verified full backup and a recovery route.
-
-## License
-
-The Android application code in this repository is MIT-licensed. M-Flasher is a separate project by Julius Vitkauskas; its source and documentation remain under their own license and copyright.
+No flash-writing command is implemented. Do not treat this development build as a flasher.
