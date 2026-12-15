@@ -198,6 +198,7 @@ class MainActivity : ComponentActivity() {
                                         query.isBlank() || listOf(it.name, it.maker, it.description, it.version, it.tags.joinToString(" "))
                                             .any { value -> value.contains(query, ignoreCase = true) }
                                     },
+                                    localFiles = localFiles,
                                     query = query,
                                     onQueryChange = { query = it },
                                     loading = catalogLoading,
@@ -240,6 +241,7 @@ class MainActivity : ComponentActivity() {
                             firmware = firmware,
                             imageLoader = firmwareImageLoader,
                             downloading = downloadingFirmwareId == firmware.id,
+                            alreadyDownloaded = isFirmwareDownloaded(firmware),
                             downloadMessage = downloadMessage,
                             onDownload = { downloadFirmware(firmware) },
                             onDismiss = { selectedFirmware = null },
@@ -288,8 +290,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun expectedFirmwareFile(entry: FirmwareEntry): File =
+        File(File(filesDir, "firmware"), expectedFirmwareFileName(entry))
+
+    private fun isFirmwareDownloaded(entry: FirmwareEntry): Boolean =
+        expectedFirmwareFile(entry).let { it.isFile && it.length() > 0L }
+
     private fun downloadFirmware(entry: FirmwareEntry) {
         if (downloadingFirmwareId != null) return
+        if (isFirmwareDownloaded(entry)) {
+            downloadMessage = "This firmware version is already in your Library."
+            selectedFirmware = null
+            return
+        }
         if (!entry.canDownload) {
             downloadMessage = "A verified maker release package is not available for this entry."
             return
@@ -304,6 +317,7 @@ class MainActivity : ComponentActivity() {
             result.onSuccess { file ->
                 refreshLocalFiles()
                 downloadMessage = "Downloaded and SHA-256 verified: ${file.name}"
+                selectedFirmware = null
             }.onFailure { error ->
                 downloadMessage = "Download failed: ${error.message ?: "unknown error"}"
             }
@@ -640,6 +654,7 @@ private fun StatTile(value: String, label: String, modifier: Modifier = Modifier
 @Composable
 private fun BrowseScreen(
     entries: List<FirmwareEntry>,
+    localFiles: List<File>,
     query: String,
     onQueryChange: (String) -> Unit,
     loading: Boolean,
@@ -655,7 +670,8 @@ private fun BrowseScreen(
             value = query,
             onValueChange = onQueryChange,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            placeholder = { Text("Search firmwares…") },
+            textStyle = androidx.compose.material3.LocalTextStyle.current.copy(color = Color(0xFFF4F0FA)),
+            placeholder = { Text("Search firmwares…", color = Color(0xFFB8B1C7)) },
             singleLine = true,
             shape = RoundedCornerShape(18.dp)
         )
@@ -671,7 +687,24 @@ private fun BrowseScreen(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(entries, key = { it.id }) { firmware -> FirmwareCard(firmware, imageLoader, onClick = { onSelect(firmware) }) }
+            items(entries, key = { it.id }) { firmware ->
+                val expectedName = expectedFirmwareFileName(firmware)
+                val downloaded = localFiles.any { it.name.equals(expectedName, ignoreCase = true) && it.length() > 0L }
+                val olderLocalCopy = localFiles.any {
+                    it.name.startsWith(firmware.id.replace(Regex("[^A-Za-z0-9._-]"), "_") + "-") &&
+                        !it.name.equals(expectedName, ignoreCase = true)
+                }
+                FirmwareCard(
+                    firmware, imageLoader,
+                    downloadState = when {
+                        downloaded -> "Downloaded"
+                        olderLocalCopy && firmware.canDownload -> "↑ Update available"
+                        firmware.canDownload -> "↓ Download available"
+                        else -> null
+                    },
+                    onClick = { onSelect(firmware) }
+                )
+            }
         }
         Text(
             "Catalogue: The Firmware Hub · thefirmwarehub.com · Catalogue data CC BY 4.0. Firmware artwork and descriptions belong to their makers.",
@@ -687,8 +720,19 @@ private fun LinearLoading() {
     CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp), color = Color(0xFFB89AFF), strokeWidth = 2.dp)
 }
 
+private fun expectedFirmwareFileName(firmware: FirmwareEntry): String {
+    val safeId = firmware.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+    val safeVersion = firmware.version.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
+    return "$safeId-$safeVersion.fwsc"
+}
+
 @Composable
-private fun FirmwareCard(firmware: FirmwareEntry, imageLoader: ImageLoader, onClick: () -> Unit) {
+private fun FirmwareCard(
+    firmware: FirmwareEntry,
+    imageLoader: ImageLoader,
+    downloadState: String?,
+    onClick: () -> Unit
+) {
     Card(
         onClick = onClick,
         colors = CardDefaults.cardColors(containerColor = Color(0xFF242130)),
@@ -723,6 +767,16 @@ private fun FirmwareCard(firmware: FirmwareEntry, imageLoader: ImageLoader, onCl
                     color = Color(0xFFB89AFF),
                     style = MaterialTheme.typography.labelSmall
                 )
+                if (downloadState != null) {
+                    Text(downloadState,
+                        color = when {
+                            downloadState.startsWith("↑") -> Color(0xFFE0B56D)
+                            downloadState == "Downloaded" -> Color(0xFF62D6A0)
+                            else -> Color(0xFFB89AFF)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold)
+                }
                 Text("View details  ›", color = Color(0xFF69D8AA), style = MaterialTheme.typography.labelMedium)
             }
         }
@@ -734,6 +788,7 @@ private fun FirmwareDetailsDialog(
     firmware: FirmwareEntry,
     imageLoader: ImageLoader,
     downloading: Boolean,
+    alreadyDownloaded: Boolean,
     downloadMessage: String?,
     onDownload: () -> Unit,
     onDismiss: () -> Unit,
@@ -769,14 +824,16 @@ private fun FirmwareDetailsDialog(
                 if (downloadMessage != null) Text(downloadMessage, color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
                 if (!firmware.canDownload) {
                     Text("No verified .fwsc release asset is available in the catalogue for this entry.", color = Color(0xFFE0B56D), style = MaterialTheme.typography.bodySmall)
+                } else if (alreadyDownloaded) {
+                    Text("This exact version is already stored in your Library.", color = Color(0xFF62D6A0), style = MaterialTheme.typography.bodySmall)
                 }
                 Text("The package is downloaded from the maker's GitHub release and checked against the catalogue SHA-256 before it is added to your Library.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {
-            Button(onClick = onDownload, enabled = firmware.canDownload && !downloading) {
+            Button(onClick = onDownload, enabled = firmware.canDownload && !downloading && !alreadyDownloaded) {
                 if (downloading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                else Text("Download .fwsc")
+                else Text(if (alreadyDownloaded) "Already downloaded" else "Download .fwsc")
             }
         },
         dismissButton = {
@@ -812,8 +869,16 @@ private fun DeviceScreen(
         Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF242130))) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(9.dp).clip(CircleShape).background(if (connectedId != null) Color(0xFF62D6A0) else Color(0xFF8F899D)))
-                    Text(if (connectedId != null) " Connected" else " Not connected", fontWeight = FontWeight.SemiBold)
+                    val deviceReady = connectedId != null || flashDeviceAvailable
+                    Box(Modifier.size(9.dp).clip(CircleShape).background(if (deviceReady) Color(0xFF62D6A0) else Color(0xFF8F899D)))
+                    Text(
+                        when {
+                            connectedId != null -> " Connected"
+                            flashDeviceAvailable -> " Download mode"
+                            else -> " Not connected"
+                        },
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
                 Text(status, color = Color(0xFFB8B1C7))
                 Button(onClick = onScan) { Text("Scan MIDI devices") }
