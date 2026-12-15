@@ -88,15 +88,25 @@ internal class UsbMassStorageTransport private constructor(
         writeBulk(wrapper, "command wrapper")
 
         var result = ByteArray(0)
+        var earlyStatus: ByteArray? = null
         if (dataInLength > 0) {
             result = ByteArray(dataInLength)
             var offset = 0
+            var staleStatuses = 0
             while (offset < result.size) {
                 val count = connection.bulkTransfer(input, result, offset, result.size - offset, TIMEOUT)
                 if (count <= 0) break
+                if (count == 13 && getLe32(result, offset) == CSW) {
+                    val returnedTag = getLe32(result, offset + 4)
+                    if (returnedTag == tag) {
+                        earlyStatus = result.copyOfRange(offset, offset + 13)
+                        break
+                    }
+                    if (staleStatuses++ < 2) continue
+                }
                 offset += count
             }
-            if (offset != dataInLength) {
+            if (offset != dataInLength && earlyStatus == null) {
                 readStatus()
                 error("Short USB data-in transfer: received " + offset + " of " + dataInLength + " bytes.")
             }
@@ -104,17 +114,16 @@ internal class UsbMassStorageTransport private constructor(
             writeBulk(dataOut, "command data")
         }
 
-        val status = readStatus()
+        val status = earlyStatus ?: readStatus()
         check(getLe32(status, 0) == CSW && getLe32(status, 4) == tag) {
             "Invalid USB mass-storage status wrapper."
         }
-        check(getLe32(status, 8) == 0) { "USB mass-storage command left untransferred data." }
         when (status[12].toInt() and 0xFF) {
-            0 -> Unit
+            0 -> check(getLe32(status, 8) == 0) { "USB mass-storage command left untransferred data." }
             1 -> throw ScsiCommandRefused("FM-1 refused SCSI command.")
             else -> error("USB mass-storage phase error.")
         }
-        return result
+        return result.copyOf(if (earlyStatus == null) result.size else 0)
     }
 
     private fun writeBulk(bytes: ByteArray, label: String) {
