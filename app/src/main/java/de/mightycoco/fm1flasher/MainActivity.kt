@@ -36,7 +36,8 @@ import java.net.URL
 
 class MainActivity : ComponentActivity() {
     private var midiDevices by mutableStateOf<List<MidiDeviceInfo>>(emptyList())
-    private var status by mutableStateOf("Connect the FM-1 with a USB data cable, then scan for MIDI devices.")
+    private var midiStatus by mutableStateOf("Connect the FM-1 with a USB data cable, then scan for MIDI devices.")
+    private var downloadStatus by mutableStateOf<String?>(null)
     private var firmwareUrl by mutableStateOf("")
     private var downloading by mutableStateOf(false)
     private var downloadedFile by mutableStateOf<String?>(null)
@@ -50,7 +51,7 @@ class MainActivity : ComponentActivity() {
                 midiConnection?.close()
                 midiConnection = null
                 connectedDeviceId = null
-                status = "The MIDI device was disconnected."
+                midiStatus = "The MIDI device was disconnected."
             }
             refreshMidiDevices()
         }
@@ -72,7 +73,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Text("FM-1 Flasher", style = MaterialTheme.typography.headlineMedium)
                         Text("Early development build", style = MaterialTheme.typography.labelLarge)
-                        Text(status, style = MaterialTheme.typography.bodyMedium)
+                        Text(midiStatus, style = MaterialTheme.typography.bodyMedium)
 
                         Button(onClick = { refreshMidiDevices() }) {
                             Text("Scan MIDI devices")
@@ -120,6 +121,9 @@ class MainActivity : ComponentActivity() {
                         downloadedFile?.let {
                             Text("Saved locally: $it", style = MaterialTheme.typography.bodySmall)
                         }
+                        downloadStatus?.let {
+                            Text(it, style = MaterialTheme.typography.bodyMedium)
+                        }
                         Text(
                             "This build can probe the MIDI identity only. Flash reading, backup, package validation and writing are not implemented.",
                             color = MaterialTheme.colorScheme.error,
@@ -135,7 +139,7 @@ class MainActivity : ComponentActivity() {
         val manager = getSystemService(MIDI_SERVICE) as? MidiManager ?: return
         midiDevices = manager.devices.sortedBy { it.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "" }
         if (connectedDeviceId == null) {
-            status = if (midiDevices.isEmpty()) {
+            midiStatus = if (midiDevices.isEmpty()) {
                 "No MIDI devices are currently visible to Android."
             } else {
                 "Android reports ${midiDevices.size} MIDI device(s). Connect one to request its identity."
@@ -145,7 +149,7 @@ class MainActivity : ComponentActivity() {
 
     private fun connectToDevice(info: MidiDeviceInfo) {
         lifecycleScope.launch {
-            status = "Opening MIDI device…"
+            midiStatus = "Opening MIDI device…"
             disconnectMidi(updateStatus = false)
             val result = runCatching {
                 val link = AndroidMidiConnection.open(this@MainActivity, info)
@@ -155,7 +159,7 @@ class MainActivity : ComponentActivity() {
                 identity
             }
             result.onSuccess { identity ->
-                status = if (identity == null) {
+                midiStatus = if (identity == null) {
                     "MIDI ports opened, but the device did not answer the FM-1 identity request. No flash commands were sent."
                 } else {
                     "Device answered: $identity. Identity only; no flash data was read or changed."
@@ -164,7 +168,7 @@ class MainActivity : ComponentActivity() {
                 midiConnection?.close()
                 midiConnection = null
                 connectedDeviceId = null
-                status = "MIDI connection failed: ${it.message ?: "unknown error"}"
+                midiStatus = "MIDI connection failed: ${it.message ?: "unknown error"}"
             }
         }
     }
@@ -173,18 +177,19 @@ class MainActivity : ComponentActivity() {
         midiConnection?.close()
         midiConnection = null
         connectedDeviceId = null
-        if (updateStatus) status = "MIDI device disconnected."
+        if (updateStatus) midiStatus = "MIDI device disconnected."
     }
 
     private fun downloadFirmware() {
         val parsed = runCatching { URL(firmwareUrl.trim()) }.getOrNull()
         if (parsed == null || parsed.protocol != "https") {
-            status = "Please enter a valid HTTPS URL."
+            downloadStatus = "Please enter a valid HTTPS URL."
             return
         }
 
         downloading = true
         downloadedFile = null
+        downloadStatus = null
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -230,9 +235,9 @@ class MainActivity : ComponentActivity() {
             downloading = false
             result.onSuccess {
                 downloadedFile = it.name
-                status = "Download complete. Stored privately; package contents have not yet been validated or installed."
+                downloadStatus = "Download complete. Stored privately; package contents have not yet been validated or installed."
             }.onFailure {
-                status = "Download failed: ${it.message ?: "unknown error"}"
+                downloadStatus = "Download failed: ${it.message ?: "unknown error"}"
             }
         }
     }
