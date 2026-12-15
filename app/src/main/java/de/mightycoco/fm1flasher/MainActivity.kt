@@ -52,6 +52,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -63,6 +67,16 @@ private enum class AppTab { LIBRARY, BROWSE, DEVICE, SETTINGS }
 
 class MainActivity : ComponentActivity() {
     private val catalogRepository by lazy { FirmwareCatalogRepository(this) }
+    private val firmwareImageLoader by lazy {
+        ImageLoader.Builder(this)
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(cacheDir, "firmware-thumbnails"))
+                    .maxSizeBytes(150L * 1024L * 1024L)
+                    .build()
+            }
+            .build()
+    }
     private var catalog by mutableStateOf<List<FirmwareEntry>>(emptyList())
     private var catalogLoading by mutableStateOf(false)
     private var catalogMessage by mutableStateOf<String?>(null)
@@ -139,7 +153,8 @@ class MainActivity : ComponentActivity() {
                                     loading = catalogLoading,
                                     message = catalogMessage,
                                     canRefresh = catalogRepository.shouldRefresh(),
-                                    onRefresh = { refreshCatalog(force = true) },
+                                    imageLoader = firmwareImageLoader,
+                                    onRefresh = { refreshCatalog(force = false) },
                                     onSelect = { selectedFirmware = it }
                                 )
                                 AppTab.DEVICE -> DeviceScreen(
@@ -150,19 +165,28 @@ class MainActivity : ComponentActivity() {
                                     onConnect = { connectToDevice(it) },
                                     onDisconnect = { disconnectMidi() }
                                 )
-                                AppTab.SETTINGS -> SettingsScreen(onOpenHub = { openUrl(FirmwareCatalogRepository.HUB_URL) })
+                                AppTab.SETTINGS -> SettingsScreen(
+                                    lastUpdated = catalogRepository.lastFetchedAt(),
+                                    loading = catalogLoading,
+                                    message = catalogMessage,
+                                    onForceRefresh = { refreshCatalog(force = true) },
+                                    onOpenHub = { openUrl(FirmwareCatalogRepository.HUB_URL) }
+                                )
                             }
                         }
                     }
                     selectedFirmware?.let { firmware ->
-                        FirmwareDetailsDialog(firmware, onDismiss = { selectedFirmware = null }) {
-                            openUrl(it)
-                        }
+                        FirmwareDetailsDialog(
+                            firmware,
+                            imageLoader = firmwareImageLoader,
+                            onDismiss = { selectedFirmware = null }
+                        ) { openUrl(it) }
                     }
                 }
             }
         }
-        if (catalog.isEmpty()) refreshCatalog(force = true)
+        // Show cached content immediately, then refresh in the background only when stale.
+        refreshCatalog(force = false)
     }
 
     private fun refreshCatalogIfNeeded() {
@@ -171,14 +195,14 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshCatalog(force: Boolean) {
         if (catalogLoading) return
-        if (!force || !catalogRepository.shouldRefresh()) {
+        if (!force && !catalogRepository.shouldRefresh()) {
             if (catalog.isEmpty()) catalog = catalogRepository.loadCached()
             return
         }
         catalogLoading = true
         catalogMessage = "Checking The Firmware Hub catalogue…"
         lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { catalogRepository.refresh() } }
+            val result = withContext(Dispatchers.IO) { runCatching { catalogRepository.refresh(force = force) } }
             catalogLoading = false
             result.onSuccess {
                 catalog = it
@@ -353,6 +377,7 @@ private fun BrowseScreen(
     loading: Boolean,
     message: String?,
     canRefresh: Boolean,
+    imageLoader: ImageLoader,
     onRefresh: () -> Unit,
     onSelect: (FirmwareEntry) -> Unit
 ) {
@@ -378,7 +403,7 @@ private fun BrowseScreen(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(entries, key = { it.id }) { firmware -> FirmwareCard(firmware, onClick = { onSelect(firmware) }) }
+            items(entries, key = { it.id }) { firmware -> FirmwareCard(firmware, imageLoader, onClick = { onSelect(firmware) }) }
         }
         Text(
             "Catalogue: The Firmware Hub · thefirmwarehub.com · Catalogue data CC BY 4.0. Firmware artwork and descriptions belong to their makers.",
@@ -395,7 +420,7 @@ private fun LinearLoading() {
 }
 
 @Composable
-private fun FirmwareCard(firmware: FirmwareEntry, onClick: () -> Unit) {
+private fun FirmwareCard(firmware: FirmwareEntry, imageLoader: ImageLoader, onClick: () -> Unit) {
     Card(
         onClick = onClick,
         colors = CardDefaults.cardColors(containerColor = Color(0xFF242130)),
@@ -404,7 +429,12 @@ private fun FirmwareCard(firmware: FirmwareEntry, onClick: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (firmware.imageUrl != null) {
                 AsyncImage(
-                    model = firmware.imageUrl,
+                    model = ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                        .data(firmware.imageUrl)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .build(),
+                    imageLoader = imageLoader,
                     contentDescription = "Artwork for ${firmware.name}",
                     modifier = Modifier.size(104.dp).clip(RoundedCornerShape(13.dp)),
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop
@@ -432,14 +462,24 @@ private fun FirmwareCard(firmware: FirmwareEntry, onClick: () -> Unit) {
 }
 
 @Composable
-private fun FirmwareDetailsDialog(firmware: FirmwareEntry, onDismiss: () -> Unit, openUrl: (String) -> Unit) {
+private fun FirmwareDetailsDialog(firmware: FirmwareEntry, imageLoader: ImageLoader, onDismiss: () -> Unit, openUrl: (String) -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(firmware.name) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 firmware.imageUrl?.let {
-                    AsyncImage(it, contentDescription = "${firmware.name} artwork", modifier = Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(12.dp)), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                    AsyncImage(
+                        model = ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
+                            .data(it)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .build(),
+                        imageLoader = imageLoader,
+                        contentDescription = "${firmware.name} artwork",
+                        modifier = Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(12.dp)),
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                    )
                 }
                 Text("Maker: ${firmware.maker}")
                 if (firmware.version.isNotBlank()) Text("Version: ${firmware.version}")
@@ -501,11 +541,29 @@ private fun DeviceScreen(
 }
 
 @Composable
-private fun SettingsScreen(onOpenHub: () -> Unit) {
+private fun SettingsScreen(lastUpdated: Long, loading: Boolean, message: String?, onForceRefresh: () -> Unit, onOpenHub: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Settings", "App and catalogue")
         Text("Firmware files are stored in the app's private storage.", Modifier.padding(horizontal = 20.dp))
-        Text("The Firmware Hub catalogue is refreshed at most once per 24 hours.", Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+        Text(
+            if (lastUpdated == 0L) "Catalogue has not been downloaded yet."
+            else "Last successful update: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastUpdated))}",
+            Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            color = Color(0xFFB8B1C7)
+        )
+        Text(
+            "Automatic update when the app opens if the local catalogue is at least 24 hours old. The cached catalogue remains available offline.",
+            Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+        )
+        Button(
+            onClick = onForceRefresh,
+            enabled = !loading,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+        ) { Text(if (loading) "Updating catalogue…" else "Force reload online catalogue") }
+        if (loading) LinearLoading()
+        if (message != null) {
+            Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+        }
         Text("Catalogue data is attributed to The Firmware Hub under CC BY 4.0. Firmware artwork and descriptions remain the property of their makers.", Modifier.padding(horizontal = 20.dp))
         TextButton(onClick = onOpenHub) {
             Text("The Firmware Hub · thefirmwarehub.com ↗", color = Color(0xFFB89AFF))
