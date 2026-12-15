@@ -610,6 +610,13 @@ private fun LibraryScreen(
                                 )
                                 Text("${formatBytes(file.length())} · ${if (matched != null) "Downloaded package" else "Local file"}",
                                     color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+                                if (matched != null &&
+                                    !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) &&
+                                    files.none { it.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) }
+                                ) {
+                                    Text("↑ Update available", color = Color(0xFFE0B56D),
+                                        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                             TextButton(onClick = { deleteTarget = file }) { Text("Delete") }
                         }
@@ -722,7 +729,7 @@ private fun LinearLoading() {
 
 private fun expectedFirmwareFileName(firmware: FirmwareEntry): String {
     val safeId = firmware.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-    val safeVersion = firmware.version.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
+    val safeVersion = firmware.version.ifBlank { firmware.tag.orEmpty() }.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
     return "$safeId-$safeVersion.fwsc"
 }
 
