@@ -58,13 +58,11 @@ class FirmwareCatalogRepository(private val context: Context) {
     }
 
     private fun parse(raw: String): List<FirmwareEntry> {
-        val root = JSONObject(raw)
-        val array = when {
-            root.has("firmwares") -> root.optJSONArray("firmwares")
-            root.has("items") -> root.optJSONArray("items")
-            root.has("catalog") -> root.optJSONArray("catalog")
-            else -> null
-        } ?: JSONArray()
+        val rootArray = runCatching { JSONArray(raw) }.getOrNull()
+        val rootObject = if (rootArray == null) JSONObject(raw) else null
+        val array = rootArray ?: sequenceOf("firmwares", "items", "catalog", "data")
+            .mapNotNull { rootObject?.optJSONArray(it) }
+            .firstOrNull() ?: JSONArray()
         return buildList {
             for (index in 0 until array.length()) {
                 val item = array.optJSONObject(index) ?: continue
