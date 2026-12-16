@@ -28,7 +28,38 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: Configure persistent APK signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          REQUIRE_PERSISTENT_SIGNING: ${{ github.event_name != 'pull_request' }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] && [ -z "$ANDROID_KEYSTORE_PASSWORD" ] && [ -z "$ANDROID_KEY_ALIAS" ] && [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            if [ "$REQUIRE_PERSISTENT_SIGNING" = "true" ]; then
+              echo "::error::Configure the Android signing secrets before building an installable APK."
+              exit 1
+            fi
+            echo "::notice::Signing with the temporary debug key because Android signing secrets are not configured."
+            exit 0
+          fi
+
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "::error::Configure all four Android signing secrets."
+            exit 1
+          fi
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/fm1-flasher-signing.jks"
+          chmod 600 "$RUNNER_TEMP/fm1-flasher-signing.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/fm1-flasher-signing.jks" >> "$GITHUB_ENV"
+
       - name: Build debug APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
         run: gradle --no-daemon assembleDebug
 
       - name: Upload APK
