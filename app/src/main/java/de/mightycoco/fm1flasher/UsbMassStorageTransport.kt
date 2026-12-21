@@ -85,7 +85,13 @@ internal class UsbMassStorageTransport private constructor(
         wrapper[13] = 0
         wrapper[14] = cdb.size.toByte()
         cdb.copyInto(wrapper, 15)
-        writeBulk(wrapper, "command wrapper")
+        val commandCode = if (cdb.size >= 2) {
+            ((cdb[0].toInt() and 0xFF) shl 8) or (cdb[1].toInt() and 0xFF)
+        } else {
+            cdb[0].toInt() and 0xFF
+        }
+        val commandLabel = "0x${commandCode.toString(16).uppercase().padStart(4, '0')}"
+        writeBulk(wrapper, "command wrapper for $commandLabel")
 
         var result = ByteArray(0)
         var earlyStatus: ByteArray? = null
@@ -107,21 +113,26 @@ internal class UsbMassStorageTransport private constructor(
                 offset += count
             }
             if (offset != dataInLength && earlyStatus == null) {
-                readStatus()
-                error("Short USB data-in transfer: received " + offset + " of " + dataInLength + " bytes.")
+                readStatus(commandLabel)
+                error(
+                    "Short USB data-in transfer for $commandLabel: received $offset of " +
+                        "$dataInLength bytes."
+                )
             }
         } else if (dataOut != null && dataOut.isNotEmpty()) {
-            writeBulk(dataOut, "command data")
+            writeBulk(dataOut, "command data for $commandLabel")
         }
 
-        val status = earlyStatus ?: readStatus()
+        val status = earlyStatus ?: readStatus(commandLabel)
         check(getLe32(status, 0) == CSW && getLe32(status, 4) == tag) {
-            "Invalid USB mass-storage status wrapper."
+            "Invalid USB mass-storage status wrapper for $commandLabel."
         }
         when (status[12].toInt() and 0xFF) {
-            0 -> check(getLe32(status, 8) == 0) { "USB mass-storage command left untransferred data." }
-            1 -> throw ScsiCommandRefused("FM-1 refused SCSI command.")
-            else -> error("USB mass-storage phase error.")
+            0 -> check(getLe32(status, 8) == 0) {
+                "USB mass-storage command $commandLabel left untransferred data."
+            }
+            1 -> throw ScsiCommandRefused("FM-1 refused SCSI command $commandLabel.")
+            else -> error("USB mass-storage phase error for $commandLabel.")
         }
         return result.copyOf(if (earlyStatus == null) result.size else 0)
     }
@@ -133,11 +144,18 @@ internal class UsbMassStorageTransport private constructor(
         }
     }
 
-    private fun readStatus(): ByteArray {
+    private fun readStatus(commandLabel: String): ByteArray {
         val bytes = ByteArray(13)
-        val received = connection.bulkTransfer(input, bytes, bytes.size, TIMEOUT)
-        check(received == bytes.size) {
-            "Could not read USB mass-storage status wrapper (" + received + " bytes)."
+        var offset = 0
+        while (offset < bytes.size) {
+            val received = connection.bulkTransfer(input, bytes, offset, bytes.size - offset, TIMEOUT)
+            if (received <= 0) {
+                error(
+                    "Could not read USB mass-storage status wrapper for $commandLabel " +
+                        "($offset of ${bytes.size} bytes received; USB returned $received)."
+                )
+            }
+            offset += received
         }
         return bytes
     }

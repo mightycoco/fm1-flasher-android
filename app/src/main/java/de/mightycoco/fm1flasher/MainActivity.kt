@@ -45,6 +45,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -1167,6 +1169,15 @@ private fun DeviceScreen(
     onExportDump: () -> Unit,
     onExportMetadata: () -> Unit
 ) {
+    var deviceMenuExpanded by remember { mutableStateOf(false) }
+    var selectedDeviceId by remember { mutableStateOf<Int?>(connectedId) }
+    val selectedDevice = devices.firstOrNull { it.id == connectedId }
+        ?: devices.firstOrNull { it.id == selectedDeviceId }
+        ?: devices.firstOrNull()
+    val identifiedFmDevice = connectedId != null && identity?.let {
+        it.startsWith("FM-1", true) || it.startsWith("MiniFM", true)
+    } == true
+
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Device", "Connect your FM-1 over USB")
         Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
@@ -1184,16 +1195,74 @@ private fun DeviceScreen(
                     )
                 }
                 Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Button(onClick = onScan) { Text("Scan MIDI devices") }
-                if (connectedId != null && identity?.let {
-                        it.startsWith("FM-1", true) || it.startsWith("MiniFM", true)
-                    } == true) {
-                    Button(onClick = onRequestDownloadMode, enabled = !checkingDownloadMode) {
-                        Text(if (checkingDownloadMode) "Checking download mode…" else "Test download mode (no flashing)")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Button(onClick = onScan, modifier = Modifier.weight(1f)) {
+                        Text("Scan Devices")
                     }
-                    Text("Sends only the documented mode-switch SysEx. The app then checks for USB 4C4A:8057; it does not read or write flash.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    Button(
+                        onClick = onRequestDownloadMode,
+                        enabled = identifiedFmDevice && !checkingDownloadMode,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (checkingDownloadMode) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Text("Download Mode")
+                    }
+                    Button(
+                        onClick = {
+                            if (connectedId != null) onDisconnect()
+                            else selectedDevice?.let(onConnect)
+                        },
+                        enabled = connectedId != null || selectedDevice != null,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (connectedId != null) "Disconnect" else "Connect")
+                    }
                 }
+                if (connectedId == null) {
+                    Box {
+                        OutlinedButton(
+                            onClick = { deviceMenuExpanded = true },
+                            enabled = devices.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                selectedDevice?.let {
+                                    it.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "Select device"
+                                } ?: "No devices found — scan to search"
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = deviceMenuExpanded,
+                            onDismissRequest = { deviceMenuExpanded = false }
+                        ) {
+                            devices.forEach { device ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(device.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "MIDI device")
+                                            val manufacturer = device.properties.getString(MidiDeviceInfo.PROPERTY_MANUFACTURER)
+                                            if (!manufacturer.isNullOrBlank()) {
+                                                Text(manufacturer, style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        selectedDeviceId = device.id
+                                        deviceMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    "Download Mode sends the FM-1 mode-switch request, then checks for USB 4C4A:8057. It does not read or write flash.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
                 if (flashDeviceAvailable) {
                     Button(onClick = onReadBackup, enabled = !backupRunning && !flashRunning && !usbPermissionPending) {
                         if (backupRunning || usbPermissionPending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -1250,17 +1319,6 @@ private fun DeviceScreen(
                             enabled = flashDeviceAvailable && !backupRunning && !flashRunning && !usbPermissionPending
                         ) {
                             Text("Flash")
-                        }
-                    }
-                }
-            }
-            items(devices, key = { it.id }) { device ->
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(device.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "MIDI device", fontWeight = FontWeight.Bold)
-                        Text(device.properties.getString(MidiDeviceInfo.PROPERTY_MANUFACTURER).orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Button(onClick = if (connectedId == device.id) onDisconnect else ({ onConnect(device) })) {
-                            Text(if (connectedId == device.id) "Disconnect" else "Connect and identify")
                         }
                     }
                 }
