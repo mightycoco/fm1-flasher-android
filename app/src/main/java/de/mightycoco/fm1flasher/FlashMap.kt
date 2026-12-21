@@ -25,13 +25,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-enum class FlashRegion(val label: String, val color: Color) {
-    BOOTLOADER("Bootloader", Color(0xFF64748B)),
-    FIRMWARE("Firmware", Color(0xFF3977D5)),
-    DATA("Data", Color(0xFFD18A32)),
-    USER_DATA("User data", Color(0xFF159A83)),
-    RESERVED("Reserved", Color(0xFF766B8C)),
-    UNKNOWN("Unknown", Color(0xFF484552))
+enum class FlashRegion {
+    BOOTLOADER, FIRMWARE, DATA, USER_DATA, RESERVED, UNKNOWN
 }
 
 enum class FlashSectorStatus {
@@ -102,7 +97,7 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
                         FlashSectorStatus.VERIFIED -> MaterialTheme.colorScheme.primary
                         FlashSectorStatus.FAILED -> MaterialTheme.colorScheme.error
                         FlashSectorStatus.ERASE_PENDING, FlashSectorStatus.WRITE_PENDING -> MaterialTheme.colorScheme.secondary
-                        FlashSectorStatus.UNTOUCHED -> sector.region.color
+                        FlashSectorStatus.UNTOUCHED -> flashRegionColor(sector.region)
                     }
                     Box(
                         modifier = Modifier
@@ -129,10 +124,10 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                FlashLegend("Boot", FlashRegion.BOOTLOADER.color)
-                FlashLegend("Firmware", FlashRegion.FIRMWARE.color)
-                FlashLegend("Data", FlashRegion.DATA.color)
-                FlashLegend("Reserved", FlashRegion.RESERVED.color)
+                FlashLegend("Boot", flashRegionColor(FlashRegion.BOOTLOADER))
+                FlashLegend("Firmware", flashRegionColor(FlashRegion.FIRMWARE))
+                FlashLegend("Data", flashRegionColor(FlashRegion.DATA))
+                FlashLegend("Reserved", flashRegionColor(FlashRegion.RESERVED))
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -144,6 +139,15 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
             }
         }
     }
+}
+
+private fun flashRegionColor(region: FlashRegion): Color = when (region) {
+    FlashRegion.BOOTLOADER -> Color(0xFF64748B)
+    FlashRegion.FIRMWARE -> Color(0xFF3977D5)
+    FlashRegion.DATA -> Color(0xFFD18A32)
+    FlashRegion.USER_DATA -> Color(0xFF159A83)
+    FlashRegion.RESERVED -> Color(0xFF766B8C)
+    FlashRegion.UNKNOWN -> Color(0xFF484552)
 }
 
 @Composable
