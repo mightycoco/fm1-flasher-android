@@ -17,7 +17,7 @@ test("minor release resets patch and increments versionCode", () => {
     assert.equal(result.versionCode, 13);
     assert.equal(result.tag, "v1.5.0");
     assert.match(result.source, /versionCode = 13/);
-    assert.match(result.source, /versionName = "1\.5\.0"/);
+    assert.match(result.source, /versionName = "1\.5\.0"\r?\n/);
 });
 
 test("major release resets minor and patch", () => {

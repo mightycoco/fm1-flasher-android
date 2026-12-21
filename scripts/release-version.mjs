@@ -11,14 +11,14 @@ function findAssignment(source, name, valuePattern) {
         throw new Error(`Expected exactly one ${name} assignment in app/build.gradle.kts.`);
     }
     const pattern = new RegExp(
-        `^([ \\t]*${name}[ \\t]*=[ \\t]*)(${valuePattern})([ \\t]*(?://[^\\r\\n]*)?\\r?)$`,
+        `^(?<prefix>[ \\t]*${name}[ \\t]*=[ \\t]*)(?<value>${valuePattern})(?<suffix>[ \\t]*(?://[^\\r\\n]*)?\\r?)$`,
         "m",
     );
     const match = source.match(pattern);
     if (!match) {
         throw new Error(`Expected a literal ${name} in app/build.gradle.kts.`);
     }
-    return { pattern, value: match[2] };
+    return { pattern, value: match.groups.value };
 }
 
 export function bumpAndroidVersion(source, releaseType) {
@@ -51,8 +51,14 @@ export function bumpAndroidVersion(source, releaseType) {
     }
     const nextVersion = nextParts.join(".");
     const updatedSource = source
-        .replace(version.pattern, (_line, prefix, _value, suffix) => `${prefix}"${nextVersion}"${suffix}`)
-        .replace(code.pattern, (_line, prefix, _value, suffix) => `${prefix}${nextCode}${suffix}`);
+        .replace(version.pattern, (_line, ...args) => {
+            const { prefix, suffix } = args.at(-1);
+            return `${prefix}"${nextVersion}"${suffix}`;
+        })
+        .replace(code.pattern, (_line, ...args) => {
+            const { prefix, suffix } = args.at(-1);
+            return `${prefix}${nextCode}${suffix}`;
+        });
     return {
         source: updatedSource,
         previousVersion: currentVersion,
