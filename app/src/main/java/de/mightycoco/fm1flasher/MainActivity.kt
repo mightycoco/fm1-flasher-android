@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -254,9 +255,6 @@ class MainActivity : ComponentActivity() {
                                     identity = connectedIdentity,
                                     checkingDownloadMode = downloadModeChecking,
                                     flashDeviceAvailable = usbFlashDevice != null,
-                                    backupRunning = backupRunning,
-                                    backupMessage = backupMessage,
-                                    backupResult = backupResult,
                                     firmwareFiles = localFiles,
                                     flashRunning = flashRunning,
                                     flashMessage = flashMessage,
@@ -266,7 +264,6 @@ class MainActivity : ComponentActivity() {
                                     onConnect = { connectToDevice(it) },
                                     onDisconnect = { disconnectMidi() },
                                     onRequestDownloadMode = { requestDownloadMode() },
-                                    onReadBackup = { requestFlashBackup() },
                                     onFlashFirmware = {
                                         flashMessage = null
                                         flashMapSnapshot = null
