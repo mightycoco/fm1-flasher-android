@@ -19,6 +19,10 @@ Downloads resolve the selected maker's GitHub release through the GitHub Release
 
 **Important development status:** firmware installation has not yet been tested on physical FM-1 hardware. It does not update the bootloader, rejects packages with resources that do not have a safe, verifiable destination, and supports only FM-1/MiniFM package identities with known flash chips. The shared `0xB36014` chip is accepted only when the current flash layout positively identifies an FM-1. The backup remains in app-private storage unless exported. A power loss during programming may still require the device's bootloader recovery mode; keep the verified backup and a reliable power connection.
 
+The firmware package parser and flash-planning/protocol logic are adapted and reimplemented in Kotlin from [jvitkauskas/m-flasher](https://github.com/jvitkauskas/m-flasher). The project also bundles its M-Flasher RAM loader images; the upstream notice attributes those images to [jvitkauskas/m-bootloader](https://github.com/jvitkauskas/m-bootloader). Both are MIT-licensed; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for attribution and license text.
+
+There is no automated upstream watcher. When asked, compare [jvitkauskas/m-flasher](https://github.com/jvitkauskas/m-flasher) with this Android implementation for relevant fixes to package parsing, hardware compatibility, recovery, and write verification. Review and test applicable changes before porting them; upstream code should not be copied automatically because this app has its own Kotlin/Android transport and safety constraints.
+
 ## Build
 
 - Android SDK 36
