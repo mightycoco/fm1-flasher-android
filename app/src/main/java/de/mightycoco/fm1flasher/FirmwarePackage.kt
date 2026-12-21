@@ -156,7 +156,8 @@ internal data class FirmwarePackage(
 
 internal data class FirmwareFlashPlan(
     val target: ByteArray,
-    val sectorAddresses: List<Int>
+    val sectorAddresses: List<Int>,
+    val dataRegions: List<IntRange> = emptyList()
 ) {
     companion object {
         const val FLASH_SIZE = 0x100000
@@ -265,7 +266,7 @@ internal data class FirmwareFlashPlan(
                         .contentEquals(current.copyOfRange(start, start + SECTOR_SIZE))
                 }
             require(sectors.isNotEmpty()) { "The connected device already has this firmware." }
-            return FirmwareFlashPlan(target, sectors)
+            return FirmwareFlashPlan(target, sectors, regions.map { (start, end) -> start until end })
         }
 
         private data class AppEntry(
