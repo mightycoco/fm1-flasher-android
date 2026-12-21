@@ -170,6 +170,7 @@ class MainActivity : ComponentActivity() {
         override fun onDeviceAdded(device: MidiDeviceInfo) = refreshMidiDevices()
         override fun onDeviceRemoved(device: MidiDeviceInfo) {
             if (connectedDeviceId == device.id) {
+                flashMapSnapshot = null
                 disconnectMidi()
                 midiStatus = "FM-1 disconnected."
             }
