@@ -1177,7 +1177,7 @@ private fun DeviceScreen(
                             enabled = !flashRunning,
                             modifier = Modifier.weight(1f)
                         ) { Text("Disconnect") }
-                    } else {
+                    } else if (devices.isNotEmpty()) {
                         Box(Modifier.weight(1f)) {
                             OutlinedButton(
                                 onClick = { deviceMenuExpanded = true },
