@@ -648,7 +648,8 @@ class MainActivity : ComponentActivity() {
                         device,
                         File(filesDir, "backups"),
                         onProgress = { progress -> runOnUiThread { flashMessage = progress } },
-                        onBackupSaved = { saved -> runOnUiThread { backupResult = saved } }
+                        onBackupSaved = { saved -> runOnUiThread { backupResult = saved } },
+                        onFlashMap = { snapshot -> runOnUiThread { flashMapSnapshot = snapshot } }
                     ).flashFirmware(file)
                 }
             }
