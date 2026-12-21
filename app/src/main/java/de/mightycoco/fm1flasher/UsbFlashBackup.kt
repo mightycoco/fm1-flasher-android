@@ -173,6 +173,7 @@ internal class UsbFlashBackup(
                 publishMap("CRC failed", null)
                 throw error
             }
+            publishMap("Complete", null)
             return FlashFirmwareResult(firmware.identity, plan.sectorAddresses.size, backup)
         }
     }
