@@ -223,18 +223,18 @@ jobs:
             exit 1
           fi
 
+      - name: Verify release tag points to the built commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build.outputs.tag }}
+          persist-credentials: false
+
       - name: Download tested APK
         uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
           path: dist
           merge-multiple: true
-
-      - name: Verify release tag points to the built commit
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.build.outputs.tag }}
-          persist-credentials: false
 
       - name: Publish APK and checksum
         env:
