@@ -98,8 +98,8 @@ internal class UsbFlashBackup(
                 val region = when {
                     index < FirmwareFlashPlan.BOOT_AREA_SIZE / FirmwareFlashPlan.SECTOR_SIZE -> FlashRegion.BOOTLOADER
                     address >= FirmwareFlashPlan.FACTORY_DATA_START -> FlashRegion.RESERVED
-                    resourceRanges.any { address >= it.first && address < it.last + 1 } -> FlashRegion.DATA
-                    plan.sectorAddresses.contains(address) -> FlashRegion.FIRMWARE
+                    address >= firmware.flashImage.size && resourceRanges.any { address >= it.first && address < it.last + 1 } -> FlashRegion.DATA
+                    address >= FirmwareFlashPlan.BOOT_AREA_SIZE && address < firmware.flashImage.size -> FlashRegion.FIRMWARE
                     else -> FlashRegion.UNKNOWN
                 }
                 FlashSector(index, region)
@@ -164,8 +164,17 @@ internal class UsbFlashBackup(
             publishMap("Final CRC32", null)
             onProgress("Checking final flash CRC32…")
             val expectedCrc = CRC32().apply { update(plan.target) }.value
-            check(chipCrc32(usb, FirmwareFlashPlan.FLASH_SIZE) == expectedCrc) {
-                "Final flash CRC32 does not match the planned firmware. Keep the saved recovery backup."
+            try {
+                check(chipCrc32(usb, FirmwareFlashPlan.FLASH_SIZE) == expectedCrc) {
+                    "Final flash CRC32 does not match the planned firmware. Keep the saved recovery backup."
+                }
+            } catch (error: Exception) {
+                plan.sectorAddresses.forEach { address ->
+                    val sectorIndex = address / FirmwareFlashPlan.SECTOR_SIZE
+                    sectorStates[sectorIndex] = sectorStates[sectorIndex].copy(status = FlashSectorStatus.FAILED)
+                }
+                publishMap("CRC failed", null)
+                throw error
             }
             return FlashFirmwareResult(firmware.identity, plan.sectorAddresses.size, backup)
         }
