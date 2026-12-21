@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -124,6 +125,7 @@ class MainActivity : ComponentActivity() {
     private var backupMessage by mutableStateOf<String?>(null)
     private var backupResult by mutableStateOf<FlashBackupResult?>(null)
     private var flashRunning by mutableStateOf(false)
+    private var flashPreparing by mutableStateOf(false)
     private var flashMessage by mutableStateOf<String?>(null)
     private var flashMapSnapshot by mutableStateOf<FlashMapSnapshot?>(null)
     private var pendingFirmwareFlash: File? = null
@@ -148,6 +150,7 @@ class MainActivity : ComponentActivity() {
                 if (firmwareFile != null) runFirmwareFlash(device, firmwareFile)
                 else runFlashBackup(device)
             } else if (firmwareFile != null) {
+                firmwareFile.delete()
                 flashMessage = "USB permission was not granted; no firmware was written."
             } else {
                 backupMessage = "USB permission was not granted."
@@ -197,6 +200,7 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background,
                     contentColor = MaterialTheme.colorScheme.onBackground
                 ) {
+                    BackHandler(enabled = flashRunning || flashPreparing) { }
                     Scaffold(
                         containerColor = MaterialTheme.colorScheme.background,
                         bottomBar = {
@@ -204,6 +208,7 @@ class MainActivity : ComponentActivity() {
                                 AppTab.entries.forEach { tab ->
                                     NavigationBarItem(
                                         selected = selectedTab == tab,
+                                        enabled = (!flashRunning && !flashPreparing) || tab == AppTab.DEVICE,
                                         onClick = {
                                             selectedTab = tab
                                         },
@@ -257,7 +262,7 @@ class MainActivity : ComponentActivity() {
                                     checkingDownloadMode = downloadModeChecking,
                                     flashDeviceAvailable = usbFlashDevice != null,
                                     firmwareFiles = localFiles,
-                                    flashRunning = flashRunning,
+                                    flashRunning = flashRunning || flashPreparing,
                                     flashMessage = flashMessage,
                                     flashMapSnapshot = flashMapSnapshot,
                                     usbPermissionPending = usbPermissionPending,
@@ -590,7 +595,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestFirmwareFlash(file: File) {
-        if (backupRunning || flashRunning || usbPermissionPending) {
+        if (backupRunning || flashRunning || flashPreparing || usbPermissionPending) {
             flashMessage = "Another USB backup or firmware operation is already in progress."
             return
         }
@@ -613,23 +618,51 @@ class MainActivity : ComponentActivity() {
             return
         }
         usbFlashDevice = device
-        if (manager.hasPermission(device)) {
-            runFirmwareFlash(device, selectedFile)
-        } else {
-            pendingFirmwareFlash = selectedFile
-            flashMessage = "Waiting for Android USB permission…"
-            usbPermissionPending = true
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-            val permissionIntent = PendingIntent.getBroadcast(
-                this, 1, Intent(usbPermissionAction).setPackage(packageName), flags
-            )
-            runCatching { manager.requestPermission(device, permissionIntent) }
-                .onFailure {
-                    pendingFirmwareFlash = null
-                    usbPermissionPending = false
-                    flashMessage = "Could not request USB permission: ${it.message ?: "unknown error"}."
+        flashPreparing = true
+        flashMessage = "Preparing selected firmware…"
+        lifecycleScope.launch {
+            val stagedResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val directory = File(cacheDir, "pending-flash").apply { mkdirs() }
+                    val staged = File.createTempFile("fm1-", ".fwsc", directory)
+                    try {
+                        selectedFile.inputStream().buffered().use { input ->
+                            staged.outputStream().buffered().use { output -> input.copyTo(output) }
+                        }
+                        staged
+                    } catch (error: Exception) {
+                        staged.delete()
+                        throw error
+                    }
                 }
+            }
+            flashPreparing = false
+            val stagedFile = stagedResult.getOrNull()
+            if (stagedFile == null) {
+                flashMessage = "Could not stage the selected firmware: " +
+                    (stagedResult.exceptionOrNull()?.message ?: "unknown error")
+                return@launch
+            }
+
+            if (manager.hasPermission(device)) {
+                runFirmwareFlash(device, stagedFile)
+            } else {
+                pendingFirmwareFlash = stagedFile
+                flashMessage = "Waiting for Android USB permission…"
+                usbPermissionPending = true
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                val permissionIntent = PendingIntent.getBroadcast(
+                    this@MainActivity, 1, Intent(usbPermissionAction).setPackage(packageName), flags
+                )
+                runCatching { manager.requestPermission(device, permissionIntent) }
+                    .onFailure {
+                        pendingFirmwareFlash = null
+                        stagedFile.delete()
+                        usbPermissionPending = false
+                        flashMessage = "Could not request USB permission: ${it.message ?: "unknown error"}."
+                    }
+            }
         }
     }
 
