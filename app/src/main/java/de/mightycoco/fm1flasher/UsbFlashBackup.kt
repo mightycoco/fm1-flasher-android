@@ -133,23 +133,29 @@ internal class UsbFlashBackup(
                         "at 0x${address.toString(16).uppercase()}…"
                 )
                 val sectorIndex = address / FirmwareFlashPlan.SECTOR_SIZE
-                writeAndVerifySector(
-                    usb,
-                    address,
-                    plan.target.copyOfRange(address, address + FirmwareFlashPlan.SECTOR_SIZE)
-                ) { status ->
-                    sectorStates[sectorIndex] = sectorStates[sectorIndex].copy(status = status)
-                    publishMap(
-                        when (status) {
-                            FlashSectorStatus.ERASING -> "Erasing"
-                            FlashSectorStatus.WRITING -> "Writing"
-                            FlashSectorStatus.VERIFYING -> "Verifying"
-                            FlashSectorStatus.VERIFIED -> "Verified"
-                            FlashSectorStatus.FAILED -> "Failed"
-                            else -> status.name.lowercase()
-                        },
-                        address
-                    )
+                try {
+                    writeAndVerifySector(
+                        usb,
+                        address,
+                        plan.target.copyOfRange(address, address + FirmwareFlashPlan.SECTOR_SIZE)
+                    ) { status ->
+                        sectorStates[sectorIndex] = sectorStates[sectorIndex].copy(status = status)
+                        publishMap(
+                            when (status) {
+                                FlashSectorStatus.ERASING -> "Erasing"
+                                FlashSectorStatus.WRITING -> "Writing"
+                                FlashSectorStatus.VERIFYING -> "Verifying"
+                                FlashSectorStatus.VERIFIED -> "Verified"
+                                FlashSectorStatus.FAILED -> "Failed"
+                                else -> status.name.lowercase()
+                            },
+                            address
+                        )
+                    }
+                } catch (error: Exception) {
+                    sectorStates[sectorIndex] = sectorStates[sectorIndex].copy(status = FlashSectorStatus.FAILED)
+                    publishMap("Failed", address)
+                    throw error
                 }
                 completedSectors++
                 publishMap("Writing", address)
