@@ -602,7 +602,8 @@ class MainActivity : ComponentActivity() {
         val firmwareDirectory = File(filesDir, "firmware").canonicalFile
         val selectedFile = runCatching { file.canonicalFile }.getOrNull()
         if (selectedFile == null || selectedFile.parentFile != firmwareDirectory ||
-            !selectedFile.isFile || !selectedFile.extension.equals("fwsc", ignoreCase = true)
+            !selectedFile.isFile || selectedFile.length() !in 1..64L * 1024L * 1024L ||
+            !selectedFile.extension.equals("fwsc", ignoreCase = true)
         ) {
             flashMessage = "Select a firmware package stored in this app's Library."
             return
