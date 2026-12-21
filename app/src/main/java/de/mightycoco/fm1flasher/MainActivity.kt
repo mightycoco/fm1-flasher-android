@@ -114,6 +114,11 @@ class MainActivity : ComponentActivity() {
     private var backupRunning by mutableStateOf(false)
     private var backupMessage by mutableStateOf<String?>(null)
     private var backupResult by mutableStateOf<FlashBackupResult?>(null)
+    private var flashRunning by mutableStateOf(false)
+    private var flashMessage by mutableStateOf<String?>(null)
+    private var flashConfirmationFile by mutableStateOf<File?>(null)
+    private var pendingFirmwareFlash: File? = null
+    private var usbPermissionPending by mutableStateOf(false)
     private var pendingExportFile: File? = null
     private val usbPermissionAction = "de.mightycoco.fm1flasher.USB_PERMISSION"
 
@@ -127,8 +132,17 @@ class MainActivity : ComponentActivity() {
                 intent.getParcelableExtra(UsbManager.EXTRA_DEVICE) as? UsbDevice
             }
             val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-            if (device != null && granted) runFlashBackup(device)
-            else backupMessage = "USB permission was not granted."
+            val firmwareFile = pendingFirmwareFlash
+            pendingFirmwareFlash = null
+            usbPermissionPending = false
+            if (device != null && granted) {
+                if (firmwareFile != null) runFirmwareFlash(device, firmwareFile)
+                else runFlashBackup(device)
+            } else if (firmwareFile != null) {
+                flashMessage = "USB permission was not granted; no firmware was written."
+            } else {
+                backupMessage = "USB permission was not granted."
+            }
         }
     }
 
@@ -159,6 +173,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         catalog = catalogRepository.loadCached()
         refreshLocalFiles()
+        restoreLatestVerifiedBackup()
         (getSystemService(MIDI_SERVICE) as? MidiManager)?.registerDeviceCallback(midiCallback, null)
         refreshMidiDevices()
         refreshUsbFlashDevice()
@@ -224,11 +239,16 @@ class MainActivity : ComponentActivity() {
                                     backupRunning = backupRunning,
                                     backupMessage = backupMessage,
                                     backupResult = backupResult,
+                                    firmwareFiles = localFiles,
+                                    flashRunning = flashRunning,
+                                    flashMessage = flashMessage,
+                                    usbPermissionPending = usbPermissionPending,
                                     onScan = { refreshMidiDevices(); refreshUsbFlashDevice() },
                                     onConnect = { connectToDevice(it) },
                                     onDisconnect = { disconnectMidi() },
                                     onRequestDownloadMode = { requestDownloadMode() },
                                     onReadBackup = { requestFlashBackup() },
+                                    onFlashFirmware = { flashConfirmationFile = it },
                                     onExportDump = { exportFlashDump() },
                                     onExportMetadata = { exportFlashMetadata() }
                                 )
@@ -258,6 +278,30 @@ class MainActivity : ComponentActivity() {
                             onDownload = { downloadFirmware(firmware) },
                             onDismiss = { selectedFirmware = null },
                             openUrl = { openUrl(it) }
+                        )
+                    }
+                    flashConfirmationFile?.let { firmware ->
+                        AlertDialog(
+                            onDismissRequest = { flashConfirmationFile = null },
+                            title = { Text("Flash ${firmware.nameWithoutExtension}?") },
+                            text = {
+                                Text(
+                                    "The app will read and verify the full flash twice, save a recovery backup, " +
+                                        "then install this FM-1 firmware. It will never erase or write the first " +
+                                        "16 KiB (bootloader) or the final 4 KiB (factory data). Keep the device " +
+                                        "connected and powered until verification finishes. Unsupported or " +
+                                        "incompatible packages are rejected before any flash write."
+                                )
+                            },
+                            confirmButton = {
+                                Button(onClick = {
+                                    flashConfirmationFile = null
+                                    requestFirmwareFlash(firmware)
+                                }) { Text("Back up and flash") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { flashConfirmationFile = null }) { Text("Cancel") }
+                            }
                         )
                     }
                 }
@@ -292,6 +336,42 @@ class MainActivity : ComponentActivity() {
         val folder = File(filesDir, "firmware").apply { mkdirs() }
         localFiles = folder.listFiles()?.filter { it.isFile && it.extension.equals("fwsc", true) }
             ?.sortedByDescending { it.lastModified() }.orEmpty()
+    }
+
+    private fun restoreLatestVerifiedBackup() {
+        val directory = File(filesDir, "backups")
+        val latestMetadata = directory.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("FM-1-flash-") && it.extension == "json" }
+            ?.maxByOrNull { it.lastModified() } ?: return
+        val dump = File(directory, latestMetadata.nameWithoutExtension + ".bin")
+        val result = runCatching {
+            check(dump.isFile && dump.length() == FirmwareFlashPlan.FLASH_SIZE.toLong()) {
+                "The latest recovery backup is incomplete."
+            }
+            val metadata = org.json.JSONObject(latestMetadata.readText())
+            check(metadata.optBoolean("verified")) { "The latest recovery backup is not marked verified." }
+            val bytes = dump.readBytes()
+            val sha = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+            check(metadata.optString("sha256") == sha) { "The latest recovery backup checksum does not match." }
+            val flashId = metadata.optString("flash_id").removePrefix("0x").toLong(16)
+            val chipKey = metadata.optString("chip_key").removePrefix("0x").toInt(16)
+            FlashBackupResult(
+                dumpFile = dump,
+                metadataFile = latestMetadata,
+                bytes = bytes.size,
+                sha256 = sha,
+                flashId = flashId,
+                chipKey = chipKey,
+                loaderVersion = metadata.optString("loader")
+            )
+        }
+        result.onSuccess {
+            backupResult = it
+            backupMessage = "Loaded and verified saved recovery backup: ${it.dumpFile.name}"
+        }.onFailure {
+            backupMessage = "Could not verify the latest saved recovery backup: ${it.message ?: "invalid metadata"}"
+        }
     }
 
     private fun deleteLocalFirmware(file: File) {
@@ -457,7 +537,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestFlashBackup() {
-        if (backupRunning) return
+        if (backupRunning || flashRunning || usbPermissionPending) return
         val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
         val device = UsbMassStorageTransport.findDevice(manager)
         if (device == null) {
@@ -470,6 +550,7 @@ class MainActivity : ComponentActivity() {
             runFlashBackup(device)
         } else {
             backupMessage = "Waiting for Android USB permission…"
+            usbPermissionPending = true
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             val permissionIntent = PendingIntent.getBroadcast(
@@ -480,7 +561,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun runFlashBackup(device: UsbDevice) {
-        if (backupRunning) return
+        if (backupRunning || flashRunning) return
         val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
         backupRunning = true
         backupMessage = "Starting read-only flash backup…"
@@ -488,9 +569,12 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    UsbFlashBackup(manager, device, File(filesDir, "backups")) { progress ->
-                        runOnUiThread { backupMessage = progress }
-                    }.run()
+                    UsbFlashBackup(
+                        manager,
+                        device,
+                        File(filesDir, "backups"),
+                        onProgress = { progress -> runOnUiThread { backupMessage = progress } }
+                    ).run()
                 }
             }
             backupRunning = false
@@ -499,6 +583,72 @@ class MainActivity : ComponentActivity() {
                 backupMessage = "Verified backup saved: " + it.dumpFile.name
             }.onFailure {
                 backupMessage = "Backup failed: " + (it.message ?: "unknown error")
+            }
+        }
+    }
+
+    private fun requestFirmwareFlash(file: File) {
+        if (backupRunning || flashRunning || usbPermissionPending) return
+        val firmwareDirectory = File(filesDir, "firmware").canonicalFile
+        val selectedFile = runCatching { file.canonicalFile }.getOrNull()
+        if (selectedFile == null || selectedFile.parentFile != firmwareDirectory ||
+            !selectedFile.isFile || !selectedFile.extension.equals("fwsc", ignoreCase = true)
+        ) {
+            flashMessage = "Select a firmware package stored in this app's Library."
+            return
+        }
+        val manager = getSystemService(USB_SERVICE) as? UsbManager ?: run {
+            flashMessage = "Android USB service is unavailable."
+            return
+        }
+        val device = UsbMassStorageTransport.findDevice(manager)
+        if (device == null) {
+            usbFlashDevice = null
+            flashMessage = "No FM-1 download-mode USB device (4C4A:8057) is connected."
+            return
+        }
+        usbFlashDevice = device
+        if (manager.hasPermission(device)) {
+            runFirmwareFlash(device, selectedFile)
+        } else {
+            pendingFirmwareFlash = selectedFile
+            flashMessage = "Waiting for Android USB permission…"
+            usbPermissionPending = true
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val permissionIntent = PendingIntent.getBroadcast(
+                this, 1, Intent(usbPermissionAction).setPackage(packageName), flags
+            )
+            manager.requestPermission(device, permissionIntent)
+        }
+    }
+
+    private fun runFirmwareFlash(device: UsbDevice, file: File) {
+        if (backupRunning || flashRunning) return
+        val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
+        flashRunning = true
+        flashMessage = "Preparing a verified recovery backup…"
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    UsbFlashBackup(
+                        manager,
+                        device,
+                        File(filesDir, "backups"),
+                        onProgress = { progress -> runOnUiThread { flashMessage = progress } },
+                        onBackupSaved = { saved -> runOnUiThread { backupResult = saved } }
+                    ).flashFirmware(file)
+                }
+            }
+            flashRunning = false
+            result.onSuccess {
+                backupResult = it.backup
+                flashMessage = "Installed ${it.packageIdentity}; ${it.sectorsWritten} sectors verified. " +
+                    "Recovery backup: ${it.backup.dumpFile.name}. Restart the FM-1 to load the firmware."
+                refreshLocalFiles()
+            }.onFailure {
+                flashMessage = "Firmware flash stopped: ${it.message ?: "unknown error"}. " +
+                    "If writing had begun, keep the bootloader recovery path available."
             }
         }
     }
@@ -913,7 +1063,7 @@ private fun FirmwareDetailsDialog(
                 } else if (alreadyDownloaded) {
                     Text("This exact version is already stored in your Library.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                 }
-                Text("The package is downloaded from the maker's GitHub release and checked against the catalogue SHA-256 before it is added to your Library.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
+                Text("The package is downloaded from the maker's GitHub release and checked against the catalogue SHA-256 before it is added to your Library.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {
@@ -942,11 +1092,16 @@ private fun DeviceScreen(
     backupRunning: Boolean,
     backupMessage: String?,
     backupResult: FlashBackupResult?,
+    firmwareFiles: List<File>,
+    flashRunning: Boolean,
+    flashMessage: String?,
+    usbPermissionPending: Boolean,
     onScan: () -> Unit,
     onConnect: (MidiDeviceInfo) -> Unit,
     onDisconnect: () -> Unit,
     onRequestDownloadMode: () -> Unit,
     onReadBackup: () -> Unit,
+    onFlashFirmware: (File) -> Unit,
     onExportDump: () -> Unit,
     onExportMetadata: () -> Unit
 ) {
@@ -978,11 +1133,11 @@ private fun DeviceScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 if (flashDeviceAvailable) {
-                    Button(onClick = onReadBackup, enabled = !backupRunning) {
-                        if (backupRunning) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        else Text("Read-only flash backup")
+                    Button(onClick = onReadBackup, enabled = !backupRunning && !flashRunning && !usbPermissionPending) {
+                        if (backupRunning || usbPermissionPending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Text("Create flash backup")
                     }
-                    Text("Reads the 1 MiB flash twice and compares the chip CRC32. The loader is uploaded to RAM only; flash contents are not programmed.",
+                    Text("Reads the 1 MiB flash twice and compares the chip CRC32. Flashing first saves this same verified recovery backup.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 if (backupMessage != null) {
@@ -996,10 +1151,47 @@ private fun DeviceScreen(
                         OutlinedButton(onClick = onExportMetadata) { Text("Export .json") }
                     }
                 }
+                if (flashRunning) LinearLoading()
+                if (flashMessage != null) {
+                    Text(flashMessage, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
         LazyColumn(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item { FlashMapPanel(snapshot = null) }
+            item {
+                Text("Firmware packages", style = MaterialTheme.typography.titleLarge)
+            }
+            if (firmwareFiles.isEmpty()) {
+                item {
+                    Text(
+                        "Download a verified .fwsc package in Browse or import one into the Library before flashing.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+            items(firmwareFiles, key = { "firmware-${it.name}" }) { file ->
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(file.nameWithoutExtension, fontWeight = FontWeight.SemiBold)
+                            Text(formatBytes(file.length()), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        Button(
+                            onClick = { onFlashFirmware(file) },
+                            enabled = flashDeviceAvailable && !backupRunning && !flashRunning && !usbPermissionPending
+                        ) {
+                            Text("Flash")
+                        }
+                    }
+                }
+            }
             items(devices, key = { it.id }) { device ->
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

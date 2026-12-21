@@ -20,21 +20,37 @@ internal data class FlashBackupResult(
     val loaderVersion: String
 )
 
+internal data class FlashFirmwareResult(
+    val packageIdentity: String,
+    val sectorsWritten: Int,
+    val backup: FlashBackupResult
+)
+
+private data class FlashHardwareIdentity(
+    val vendor: String,
+    val product: String,
+    val flashId: Long,
+    val chipKey: Int,
+    val loaderVersion: String
+)
+
 /**
- * Read-only flash backup engine. WRITE_MEMORY is used only for the bundled
- * loader upload to volatile RAM. No flash erase or flash-program command exists
- * in this class.
+ * FM-1 flash operations. Firmware writes are limited to validated FM-1
+ * packages; the bootloader and factory-data sectors are never programmed.
  */
 internal class UsbFlashBackup(
     private val manager: UsbManager,
     private val device: UsbDevice,
     private val backupDirectory: File,
-    private val onProgress: (String) -> Unit
+    private val onProgress: (String) -> Unit,
+    private val onBackupSaved: (FlashBackupResult) -> Unit = {}
 ) {
     companion object {
         private const val IDENTIFY = 0xFC40
         private const val CRC32_COMMAND = 0xFC41
         private const val LAST_ERROR = 0xFC46
+        private const val ERASE_SECTOR = 0xFB01
+        private const val WRITE_FLASH = 0xFB04
         private const val WRITE_MEMORY = 0xFB06
         private const val JUMP = 0xFB08
         private const val READ_FLASH = 0xFD05
@@ -46,12 +62,58 @@ internal class UsbFlashBackup(
         private const val SLOT_B = 0x01C28000L
         private const val FLASH_SIZE = 1024 * 1024
         private const val READ_CHUNK = 16 * 1024
+        private const val WRITE_CHUNK = 512
         private const val EXPECTED_CHIP_KEY = 0x980F
         private val SUPPORTED_FLASH_IDS = setOf(0x856014L, 0xB36014L)
     }
 
     fun run(): FlashBackupResult {
         UsbMassStorageTransport.open(manager, device).use { usb ->
+            val hardware = prepareLoader(usb)
+            val flash = readVerifiedFlash(usb)
+            return saveVerifiedBackup(flash, hardware)
+        }
+    }
+
+    fun flashFirmware(packageFile: File): FlashFirmwareResult {
+        require(packageFile.isFile && packageFile.length() in 1..64L * 1024L * 1024L) {
+            "Select a valid firmware package no larger than 64 MiB."
+        }
+        val firmware = FirmwarePackage.parse(packageFile.readBytes())
+        UsbMassStorageTransport.open(manager, device).use { usb ->
+            val hardware = prepareLoader(usb)
+            val current = readVerifiedFlash(usb)
+            val backup = saveVerifiedBackup(current, hardware)
+            val plan = FirmwareFlashPlan.create(current, firmware, hardware.chipKey, hardware.flashId)
+            onProgress(
+                "Verified recovery backup saved as ${backup.dumpFile.name}. " +
+                    "Writing ${plan.sectorAddresses.size} firmware sectors…"
+            )
+            plan.sectorAddresses.forEachIndexed { index, address ->
+                require(address >= FirmwareFlashPlan.BOOT_AREA_SIZE &&
+                    address < FirmwareFlashPlan.FACTORY_DATA_START &&
+                    address % FirmwareFlashPlan.SECTOR_SIZE == 0
+                ) { "Refusing to erase a protected or unaligned flash sector." }
+                onProgress(
+                    "Writing sector ${index + 1} of ${plan.sectorAddresses.size} " +
+                        "at 0x${address.toString(16).uppercase()}…"
+                )
+                writeAndVerifySector(usb, address, plan.target.copyOfRange(
+                    address,
+                    address + FirmwareFlashPlan.SECTOR_SIZE
+                ))
+            }
+
+            onProgress("Checking final flash CRC32…")
+            val expectedCrc = CRC32().apply { update(plan.target) }.value
+            check(chipCrc32(usb, FirmwareFlashPlan.FLASH_SIZE) == expectedCrc) {
+                "Final flash CRC32 does not match the planned firmware. Keep the saved recovery backup."
+            }
+            return FlashFirmwareResult(firmware.identity, plan.sectorAddresses.size, backup)
+        }
+    }
+
+    private fun prepareLoader(usb: UsbMassStorageTransport): FlashHardwareIdentity {
             onProgress("Checking USB download-mode identity…")
             val inquiry = usb.execute(byteArrayOf(0x12, 0, 0, 0, 36, 0), dataInLength = 36)
             val vendor = inquiry.copyOfRange(8, 16).toString(Charsets.US_ASCII).trim()
@@ -126,45 +188,111 @@ internal class UsbFlashBackup(
                 "Unsupported flash ID 0x" + flashId.toString(16).uppercase() + "; no flash data was read."
             }
 
-            onProgress("Reading flash, pass 1 of 2…")
-            val first = readFlash(usb, 1)
-            onProgress("Reading flash, pass 2 of 2…")
-            val second = readFlash(usb, 2)
-            check(first.contentEquals(second)) {
-                "The two flash reads differ. Backup rejected; no file was saved."
-            }
+        return FlashHardwareIdentity(vendor, product, flashId, chipKey, activeVersion)
+    }
 
-            onProgress("Comparing the chip CRC32…")
-            val chipCrc = chipCrc32(usb, FLASH_SIZE)
-            val localCrc = CRC32().apply { update(first) }.value
-            check(chipCrc == localCrc) {
-                "CRC32 mismatch. Backup rejected; no file was saved."
-            }
+    private fun readVerifiedFlash(usb: UsbMassStorageTransport): ByteArray {
+        onProgress("Reading flash, pass 1 of 2…")
+        val first = readFlash(usb, 1)
+        onProgress("Reading flash, pass 2 of 2…")
+        val second = readFlash(usb, 2)
+        check(first.contentEquals(second)) {
+            "The two flash reads differ. Backup rejected; no file was saved."
+        }
+        onProgress("Comparing the chip CRC32…")
+        val chipCrc = chipCrc32(usb, FLASH_SIZE)
+        check(chipCrc == CRC32().apply { update(first) }.value) {
+            "CRC32 mismatch. Backup rejected; no file was saved."
+        }
+        return first
+    }
 
-            onProgress("Saving verified backup…")
-            backupDirectory.mkdirs()
-            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-            val dump = File(backupDirectory, "FM-1-flash-" + stamp + ".bin")
-            val metadata = File(backupDirectory, "FM-1-flash-" + stamp + ".json")
-            val sha = MessageDigest.getInstance("SHA-256").digest(first)
-                .joinToString("") { "%02x".format(it) }
-            dump.writeBytes(first)
-            val json = JSONObject()
-                .put("device", "M-VAVE FM-1")
-                .put("usb_vendor_id", "4C4A")
-                .put("usb_product_id", "8057")
-                .put("usb_vendor", vendor)
-                .put("usb_product", product)
-                .put("flash_size_bytes", FLASH_SIZE)
-                .put("flash_id", "0x" + flashId.toString(16).uppercase())
-                .put("chip_key", "0x" + chipKey.toString(16).uppercase())
-                .put("loader", "M-Flasher " + activeVersion)
-                .put("chip_crc32", "%08x".format(chipCrc))
-                .put("sha256", sha)
-                .put("read_passes", 2)
-                .put("verified", true)
-            metadata.writeText(json.toString(2))
-            return FlashBackupResult(dump, metadata, first.size, sha, flashId, chipKey, activeVersion)
+    private fun saveVerifiedBackup(
+        flash: ByteArray,
+        hardware: FlashHardwareIdentity
+    ): FlashBackupResult {
+        onProgress("Saving verified recovery backup…")
+        check(backupDirectory.isDirectory || backupDirectory.mkdirs()) {
+            "Could not create the private backup directory."
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        var suffix = 0
+        var dump: File
+        var metadata: File
+        do {
+            val name = "FM-1-flash-$stamp" + if (suffix == 0) "" else "-$suffix"
+            dump = File(backupDirectory, "$name.bin")
+            metadata = File(backupDirectory, "$name.json")
+            suffix++
+        } while (dump.exists() || metadata.exists())
+
+        val sha = MessageDigest.getInstance("SHA-256").digest(flash)
+            .joinToString("") { "%02x".format(it) }
+        val chipCrc = CRC32().apply { update(flash) }.value
+        val json = JSONObject()
+            .put("device", "M-VAVE FM-1")
+            .put("usb_vendor_id", "4C4A")
+            .put("usb_product_id", "8057")
+            .put("usb_vendor", hardware.vendor)
+            .put("usb_product", hardware.product)
+            .put("flash_size_bytes", FLASH_SIZE)
+            .put("flash_id", "0x" + hardware.flashId.toString(16).uppercase())
+            .put("chip_key", "0x" + hardware.chipKey.toString(16).uppercase())
+            .put("loader", "M-Flasher " + hardware.loaderVersion)
+            .put("chip_crc32", "%08x".format(chipCrc))
+            .put("sha256", sha)
+            .put("read_passes", 2)
+            .put("verified", true)
+            .toString(2)
+        try {
+            java.io.FileOutputStream(dump).use { output ->
+                output.write(flash)
+                output.fd.sync()
+            }
+            java.io.FileOutputStream(metadata).use { output ->
+                output.write(json.toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
+        } catch (error: Exception) {
+            dump.delete()
+            metadata.delete()
+            throw error
+        }
+        val result = FlashBackupResult(
+            dump, metadata, flash.size, sha, hardware.flashId, hardware.chipKey, hardware.loaderVersion
+        )
+        onBackupSaved(result)
+        return result
+    }
+
+    private fun writeAndVerifySector(
+        usb: UsbMassStorageTransport,
+        address: Int,
+        expected: ByteArray
+    ) {
+        require(expected.size == FirmwareFlashPlan.SECTOR_SIZE)
+        repeat(2) { attempt ->
+            call(usb, ERASE_SECTOR, be32(address.toLong()))
+            var offset = 0
+            while (offset < expected.size) {
+                val chunk = expected.copyOfRange(offset, minOf(offset + WRITE_CHUNK, expected.size))
+                if (chunk.any { it != 0xFF.toByte() }) {
+                    val chunkAddress = address + offset
+                    val args = be32(chunkAddress.toLong()) + be16(chunk.size) +
+                        byteArrayOf(0) + le16(crc16(chunk))
+                    usb.execute(cdb(WRITE_FLASH, args), dataOut = chunk)
+                }
+                offset += chunk.size
+            }
+            val actual = usb.execute(
+                cdb(READ_FLASH, be32(address.toLong()) + be16(expected.size)),
+                dataInLength = expected.size
+            )
+            if (actual.contentEquals(expected)) return
+            if (attempt == 1) {
+                error("Sector verification failed at 0x${address.toString(16).uppercase()} after one retry.")
+            }
+            onProgress("Sector verification mismatch; retrying 0x${address.toString(16).uppercase()}…")
         }
     }
 
