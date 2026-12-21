@@ -260,9 +260,9 @@ class MainActivity : ComponentActivity() {
                                     flashMessage = flashMessage,
                                     flashMapSnapshot = flashMapSnapshot,
                                     usbPermissionPending = usbPermissionPending,
-                                    onScan = { refreshMidiDevices(); refreshUsbFlashDevice() },
-                                    onConnect = { connectToDevice(it) },
-                                    onDisconnect = { disconnectMidi() },
+                                    onScan = { flashMapSnapshot = null; refreshMidiDevices(); refreshUsbFlashDevice() },
+                                    onConnect = { flashMapSnapshot = null; connectToDevice(it) },
+                                    onDisconnect = { flashMapSnapshot = null; disconnectMidi() },
                                     onRequestDownloadMode = { requestDownloadMode() },
                                     onFlashFirmware = {
                                         flashMessage = null
@@ -528,7 +528,13 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshUsbFlashDevice() {
         val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
-        usbFlashDevice = UsbMassStorageTransport.findDevice(manager)
+        val detected = UsbMassStorageTransport.findDevice(manager)
+        if (usbFlashDevice?.deviceName != detected?.deviceName ||
+            usbFlashDevice?.deviceId != detected?.deviceId
+        ) {
+            flashMapSnapshot = null
+        }
+        usbFlashDevice = detected
     }
 
     private fun requestFlashBackup() {
@@ -1120,161 +1126,169 @@ private fun DeviceScreen(
     } == true
     val readyToFlash = flashDeviceAvailable && !flashRunning && !usbPermissionPending
 
-    Column(Modifier.fillMaxSize()) {
-        ScreenHeader("Device", "FM-1 USB")
-        Card(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-        ) {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        item { ScreenHeader("Device", "FM-1 USB") }
+        item {
+            Card(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(9.dp).clip(CircleShape).background(
-                            if (flashDeviceAvailable || connectedId != null) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.outline
-                        )
-                    )
-                    Text(
-                        when {
-                            flashDeviceAvailable -> "Download mode"
-                            connectedId != null -> identity ?: "Connected"
-                            else -> "Not connected"
-                        },
-                        Modifier.padding(start = 8.dp),
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onScan, enabled = !flashRunning && !usbPermissionPending) {
-                        Text("Scan")
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (flashDeviceAvailable) {
-                        if (connectedId != null) {
-                            OutlinedButton(
-                                onClick = onDisconnect,
-                                enabled = !flashRunning && !usbPermissionPending,
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Disconnect MIDI") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(9.dp).clip(CircleShape).background(
+                                if (flashDeviceAvailable || connectedId != null) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outline
+                            )
+                        )
+                        Text(
+                            when {
+                                flashDeviceAvailable -> "Download mode"
+                                connectedId != null -> identity ?: "Connected"
+                                else -> "Not connected"
+                            },
+                            Modifier.padding(start = 8.dp),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = onScan, enabled = !flashRunning && !usbPermissionPending) {
+                            Text("Scan")
                         }
-                    } else if (connectedId != null) {
-                        Button(
-                            onClick = onRequestDownloadMode,
-                            enabled = identifiedFmDevice && !checkingDownloadMode && !flashRunning,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (checkingDownloadMode) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                            else Text("Download mode")
-                        }
-                        OutlinedButton(
-                            onClick = onDisconnect,
-                            enabled = !flashRunning,
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Disconnect") }
-                    } else if (devices.isNotEmpty()) {
-                        Box(Modifier.weight(1f)) {
-                            OutlinedButton(
-                                onClick = { deviceMenuExpanded = true },
-                                enabled = devices.isNotEmpty(),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    selectedDevice?.properties?.getString(MidiDeviceInfo.PROPERTY_NAME)
-                                        ?: "Select MIDI device"
-                                )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (flashDeviceAvailable) {
+                            if (connectedId != null) {
+                                OutlinedButton(
+                                    onClick = onDisconnect,
+                                    enabled = !flashRunning && !usbPermissionPending,
+                                    modifier = Modifier.weight(1f)
+                                ) { Text("Disconnect MIDI") }
                             }
-                            DropdownMenu(
-                                expanded = deviceMenuExpanded,
-                                onDismissRequest = { deviceMenuExpanded = false }
-                            ) {
-                                devices.forEach { device ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(device.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "MIDI device")
-                                        },
-                                        onClick = {
-                                            selectedDeviceId = device.id
-                                            deviceMenuExpanded = false
-                                        }
-                                    )
+                        } else if (connectedId != null) {
+                            if (identifiedFmDevice) {
+                                Button(
+                                    onClick = onRequestDownloadMode,
+                                    enabled = !checkingDownloadMode && !flashRunning,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (checkingDownloadMode) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    else Text("Download mode")
                                 }
                             }
+                            OutlinedButton(
+                                onClick = onDisconnect,
+                                enabled = !flashRunning,
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Disconnect") }
+                        } else if (devices.isNotEmpty()) {
+                            Box(Modifier.weight(1f)) {
+                                OutlinedButton(
+                                    onClick = { deviceMenuExpanded = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        selectedDevice?.properties?.getString(MidiDeviceInfo.PROPERTY_NAME)
+                                            ?: "Select MIDI device"
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = deviceMenuExpanded,
+                                    onDismissRequest = { deviceMenuExpanded = false }
+                                ) {
+                                    devices.forEach { device ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(device.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "MIDI device")
+                                            },
+                                            onClick = {
+                                                selectedDeviceId = device.id
+                                                deviceMenuExpanded = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            Button(
+                                onClick = { selectedDevice?.let(onConnect) },
+                                enabled = selectedDevice != null,
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Connect") }
                         }
-                        Button(
-                            onClick = { selectedDevice?.let(onConnect) },
-                            enabled = selectedDevice != null,
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Connect") }
                     }
-                }
-                if (!flashDeviceAvailable && connectedId == null && status.isNotBlank()) {
-                    Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                }
-                if (usbPermissionPending) {
-                    Text("Waiting for Android USB permission…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    if (!flashDeviceAvailable && connectedId == null && status.isNotBlank()) {
+                        Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (usbPermissionPending) {
+                        Text("Waiting for Android USB permission…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }
-
-        if (flashRunning || flashMapSnapshot != null) {
-            FlashMapPanel(flashMapSnapshot)
+        if (flashMapSnapshot != null) {
+            item { FlashMapPanel(flashMapSnapshot) }
         }
         if (flashMessage != null && !usbPermissionPending && (!flashRunning || flashMapSnapshot == null)) {
-            Text(
-                flashMessage,
-                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
-                color = if (flashRunning) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.bodySmall
-            )
+            item {
+                Text(
+                    flashMessage,
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+                    color = if (flashRunning) MaterialTheme.colorScheme.onSurfaceVariant
+                    else if (flashMessage.startsWith("Firmware flash stopped")) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
         }
-
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Firmware", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            Text("${firmwareFiles.size}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+        item {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Firmware", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                Text("${firmwareFiles.size}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            }
         }
         if (firmwareFiles.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            item {
                 Text(
                     "No firmware packages. Download or import one in Library.",
-                    Modifier.padding(24.dp),
+                    Modifier.fillMaxWidth().padding(24.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall
                 )
             }
         } else {
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
-                contentPadding = PaddingValues(bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                items(firmwareFiles, key = { "firmware-${it.name}" }) { file ->
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(file.nameWithoutExtension, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                Text(formatBytes(file.length()), color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    style = MaterialTheme.typography.labelSmall)
-                            }
-                            Button(
-                                onClick = { onFlashFirmware(file) },
-                                enabled = readyToFlash,
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
-                            ) { Text("Flash") }
+            items(firmwareFiles, key = { "firmware-${it.name}" }) { file ->
+                Card(
+                    Modifier.padding(horizontal = 12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(file.nameWithoutExtension, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text(formatBytes(file.length()), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelSmall)
                         }
+                        Button(
+                            onClick = { onFlashFirmware(file) },
+                            enabled = readyToFlash,
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
+                        ) { Text("Flash") }
                     }
                 }
             }
