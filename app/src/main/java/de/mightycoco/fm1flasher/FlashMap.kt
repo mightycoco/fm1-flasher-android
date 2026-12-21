@@ -66,7 +66,7 @@ data class FlashMapSnapshot(
 fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
     Card(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF242130))
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -76,12 +76,12 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
             if (snapshot == null) {
                 Text(
                     "Flash layout has not been read. Sector positions and region boundaries will appear here only after the device's flash geometry and contents have been identified.",
-                    color = Color(0xFFB8B1C7),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
                     "The map is designed for up to 256 individually visible sectors in a 16 × 16 grid. The actual sector count and layout will come from the connected device, not from assumptions.",
-                    color = Color(0xFF8F899D),
+                    color = MaterialTheme.colorScheme.outline,
                     style = MaterialTheme.typography.labelSmall
                 )
                 return@Column
@@ -89,7 +89,7 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
 
             Text(
                 "${snapshot.chipName} · ${formatFlashBytes(snapshot.capacityBytes)} · ${snapshot.sectorSizeBytes} B sectors · ${snapshot.sectors.size} sectors",
-                color = Color(0xFFB8B1C7),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall
             )
 
@@ -101,10 +101,10 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
             ) {
                 items(snapshot.sectors, key = { it.index }) { sector ->
                     val color = when (sector.status) {
-                        FlashSectorStatus.ERASING, FlashSectorStatus.WRITING, FlashSectorStatus.VERIFYING -> Color(0xFFE7C65A)
-                        FlashSectorStatus.VERIFIED -> Color(0xFF27A879)
-                        FlashSectorStatus.FAILED -> Color(0xFFE05252)
-                        FlashSectorStatus.ERASE_PENDING, FlashSectorStatus.WRITE_PENDING -> Color(0xFFB58BDF)
+                        FlashSectorStatus.ERASING, FlashSectorStatus.WRITING, FlashSectorStatus.VERIFYING -> MaterialTheme.colorScheme.tertiary
+                        FlashSectorStatus.VERIFIED -> MaterialTheme.colorScheme.primary
+                        FlashSectorStatus.FAILED -> MaterialTheme.colorScheme.error
+                        FlashSectorStatus.ERASE_PENDING, FlashSectorStatus.WRITE_PENDING -> MaterialTheme.colorScheme.secondary
                         FlashSectorStatus.UNTOUCHED -> sector.region.color
                     }
                     Box(
@@ -134,9 +134,9 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
                     FlashLegend(FlashRegion.RESERVED.label, FlashRegion.RESERVED.color)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FlashLegend("Active", Color(0xFFE7C65A))
-                    FlashLegend("Verified", Color(0xFF27A879))
-                    FlashLegend("Error", Color(0xFFE05252))
+                    FlashLegend("Active", MaterialTheme.colorScheme.tertiary)
+                    FlashLegend("Verified", MaterialTheme.colorScheme.primary)
+                    FlashLegend("Error", MaterialTheme.colorScheme.error)
                 }
             }
 
@@ -148,14 +148,14 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
                 Text(
                     progress.currentSector?.let { "Current sector: 0x${it.toString(16).uppercase()} · ${progress.completedSectors}/${progress.totalSectors} complete" }
                         ?: "${progress.completedSectors}/${progress.totalSectors} sectors complete",
-                    color = Color(0xFFB8B1C7),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall
                 )
                 androidx.compose.material3.LinearProgressIndicator(
                     progress = { progress.percent / 100f },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("${progress.percent}%", color = Color(0xFFB8B1C7), style = MaterialTheme.typography.labelSmall)
+                Text("${progress.percent}%", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -165,7 +165,7 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
 private fun FlashLegend(label: String, color: Color) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Box(Modifier.size(9.dp).background(color, RoundedCornerShape(2.dp)))
-        Text(label, color = Color(0xFFB8B1C7), style = MaterialTheme.typography.labelSmall)
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
     }
 }
 

@@ -59,7 +59,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
@@ -167,16 +166,16 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbPermissionReceiver, usbFilter, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(usbPermissionReceiver, usbFilter)
         setContent {
-            MaterialTheme {
+            Fm1Theme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = Color(0xFF111019),
-                    contentColor = Color(0xFFF4F0FA)
+                    color = MaterialTheme.colorScheme.background,
+                    contentColor = MaterialTheme.colorScheme.onBackground
                 ) {
                     Scaffold(
-                        containerColor = Color(0xFF111019),
+                        containerColor = MaterialTheme.colorScheme.background,
                         bottomBar = {
-                            NavigationBar(containerColor = Color(0xFF201D2B)) {
+                            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
                                 AppTab.entries.forEach { tab ->
                                     NavigationBarItem(
                                         selected = selectedTab == tab,
@@ -623,7 +622,7 @@ private val AppTab.label: String
 private fun ScreenHeader(title: String, subtitle: String? = null) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp)) {
         Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        if (subtitle != null) Text(subtitle, color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodyMedium)
+        if (subtitle != null) Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -651,9 +650,9 @@ private fun LibraryScreen(
         if (files.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("♫", style = MaterialTheme.typography.displayLarge, color = Color(0xFF9D78FF))
+                    Text("♫", style = MaterialTheme.typography.displayLarge, color = MaterialTheme.colorScheme.primary)
                     Text("Your library is empty", style = MaterialTheme.typography.titleLarge)
-                    Text("Browse the catalogue or import a firmware package to keep it on this device.", color = Color(0xFFB8B1C7))
+                    Text("Browse the catalogue or import a firmware package to keep it on this device.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Button(onClick = onBrowse) { Text("Explore firmwares") }
                 }
             }
@@ -663,7 +662,7 @@ private fun LibraryScreen(
                     val matched = entries.firstOrNull { entry ->
                         file.name.startsWith(entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_") + "-")
                     }
-                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF242130))) {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (matched?.imageUrl != null) {
                                 AsyncImage(
@@ -678,23 +677,23 @@ private fun LibraryScreen(
                                     contentScale = androidx.compose.ui.layout.ContentScale.Crop
                                 )
                             } else {
-                                Box(Modifier.size(68.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFF39304F)), contentAlignment = Alignment.Center) {
-                                    Text("♫", style = MaterialTheme.typography.headlineLarge, color = Color(0xFFB89AFF))
+                                Box(Modifier.size(68.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                                    Text("♫", style = MaterialTheme.typography.headlineLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
                                 }
                             }
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                 Text(matched?.name ?: file.nameWithoutExtension, fontWeight = FontWeight.SemiBold)
                                 if (matched != null) Text(
                                     listOfNotNull(matched.maker, matched.version.takeIf(String::isNotBlank)?.let { "v$it" }).joinToString(" · "),
-                                    color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall
                                 )
                                 Text("${formatBytes(file.length())} · ${if (matched != null) "Downloaded package" else "Local file"}",
-                                    color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                                 if (matched != null &&
                                     !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) &&
                                     files.none { it.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) }
                                 ) {
-                                    Text("↑ Update available", color = Color(0xFFE0B56D),
+                                    Text("↑ Update available", color = MaterialTheme.colorScheme.tertiary,
                                         style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                                 }
                             }
@@ -729,10 +728,10 @@ private fun formatBytes(bytes: Long): String = when {
 
 @Composable
 private fun StatTile(value: String, label: String, modifier: Modifier = Modifier) {
-    Card(modifier, colors = CardDefaults.cardColors(containerColor = Color(0xFF242130))) {
+    Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
         Column(Modifier.padding(14.dp)) {
             Text(value, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text(label, color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -757,19 +756,19 @@ private fun BrowseScreen(
             value = query,
             onValueChange = onQueryChange,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            textStyle = androidx.compose.material3.LocalTextStyle.current.copy(color = Color(0xFFF4F0FA)),
-            placeholder = { Text("Search firmwares…", color = Color(0xFFB8B1C7)) },
+            textStyle = androidx.compose.material3.LocalTextStyle.current.copy(color = MaterialTheme.colorScheme.onSurface),
+            placeholder = { Text("Search firmwares…", color = MaterialTheme.colorScheme.onSurfaceVariant) },
             singleLine = true,
             shape = RoundedCornerShape(18.dp)
         )
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             FilterChip(selected = query.isBlank(), onClick = { onQueryChange("") }, label = { Text("All") })
-            Text("${entries.size} results", color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+            Text("${entries.size} results", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onRefresh, enabled = !loading && canRefresh) { Text(if (loading) "Updating…" else "Refresh") }
         }
         if (loading) LinearLoading()
-        if (message != null) Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+        if (message != null) Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         LazyColumn(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -796,7 +795,7 @@ private fun BrowseScreen(
         Text(
             "Catalogue: The Firmware Hub · thefirmwarehub.com · Catalogue data CC BY 4.0. Firmware artwork and descriptions belong to their makers.",
             Modifier.fillMaxWidth().padding(14.dp),
-            color = Color(0xFF8F899D),
+            color = MaterialTheme.colorScheme.outline,
             style = MaterialTheme.typography.labelSmall
         )
     }
@@ -804,7 +803,7 @@ private fun BrowseScreen(
 
 @Composable
 private fun LinearLoading() {
-    CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp), color = Color(0xFFB89AFF), strokeWidth = 2.dp)
+    CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp), color = MaterialTheme.colorScheme.primary, strokeWidth = 2.dp)
 }
 
 private fun expectedFirmwareFileName(firmware: FirmwareEntry): String {
@@ -822,7 +821,7 @@ private fun FirmwareCard(
 ) {
     Card(
         onClick = onClick,
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF242130)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         shape = RoundedCornerShape(18.dp)
     ) {
         Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -839,32 +838,32 @@ private fun FirmwareCard(
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop
                 )
             } else {
-                Box(Modifier.size(104.dp).clip(RoundedCornerShape(13.dp)).background(Color(0xFF39304F)), contentAlignment = Alignment.Center) {
-                    Text("♫", style = MaterialTheme.typography.displaySmall, color = Color(0xFFB89AFF))
+                Box(Modifier.size(104.dp).clip(RoundedCornerShape(13.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                    Text("♫", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
                 }
             }
             Column(Modifier.weight(1f).padding(start = 13.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(firmware.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(firmware.maker, color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodyMedium)
+                Text(firmware.maker, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 if (firmware.description.isNotBlank()) {
-                    Text(firmware.description, color = Color(0xFFD4CEDF), style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                    Text(firmware.description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 2)
                 }
                 Text(
                     listOfNotNull(firmware.version.takeIf(String::isNotBlank)?.let { "v$it" }, firmware.device).joinToString(" · "),
-                    color = Color(0xFFB89AFF),
+                    color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.labelSmall
                 )
                 if (downloadState != null) {
                     Text(downloadState,
                         color = when {
-                            downloadState.startsWith("↑") -> Color(0xFFE0B56D)
-                            downloadState == "Downloaded" -> Color(0xFF62D6A0)
-                            else -> Color(0xFFB89AFF)
+                            downloadState.startsWith("↑") -> MaterialTheme.colorScheme.tertiary
+                            downloadState == "Downloaded" -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.primary
                         },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold)
                 }
-                Text("View details  ›", color = Color(0xFF69D8AA), style = MaterialTheme.typography.labelMedium)
+                Text("View details  ›", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -908,11 +907,11 @@ private fun FirmwareDetailsDialog(
                 firmware.sha256?.let { Text("SHA-256: $it", style = MaterialTheme.typography.bodySmall) }
                 firmware.licence?.let { Text("Licence: $it") }
                 if (firmware.description.isNotBlank()) Text(firmware.description)
-                if (downloadMessage != null) Text(downloadMessage, color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+                if (downloadMessage != null) Text(downloadMessage, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 if (!firmware.canDownload) {
-                    Text("No verified .fwsc release asset is available in the catalogue for this entry.", color = Color(0xFFE0B56D), style = MaterialTheme.typography.bodySmall)
+                    Text("No verified .fwsc release asset is available in the catalogue for this entry.", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
                 } else if (alreadyDownloaded) {
-                    Text("This exact version is already stored in your Library.", color = Color(0xFF62D6A0), style = MaterialTheme.typography.bodySmall)
+                    Text("This exact version is already stored in your Library.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                 }
                 Text("The package is downloaded from the maker's GitHub release and checked against the catalogue SHA-256 before it is added to your Library.", color = Color.Gray, style = MaterialTheme.typography.bodySmall)
             }
@@ -953,11 +952,11 @@ private fun DeviceScreen(
 ) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("Device", "Connect your FM-1 over USB")
-        Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF242130))) {
+        Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val deviceReady = connectedId != null || flashDeviceAvailable
-                    Box(Modifier.size(9.dp).clip(CircleShape).background(if (deviceReady) Color(0xFF62D6A0) else Color(0xFF8F899D)))
+                    Box(Modifier.size(9.dp).clip(CircleShape).background(if (deviceReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline))
                     Text(
                         when {
                             connectedId != null -> " Connected"
@@ -967,7 +966,7 @@ private fun DeviceScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                Text(status, color = Color(0xFFB8B1C7))
+                Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Button(onClick = onScan) { Text("Scan MIDI devices") }
                 if (connectedId != null && identity?.let {
                         it.startsWith("FM-1", true) || it.startsWith("MiniFM", true)
@@ -976,7 +975,7 @@ private fun DeviceScreen(
                         Text(if (checkingDownloadMode) "Checking download mode…" else "Test download mode (no flashing)")
                     }
                     Text("Sends only the documented mode-switch SysEx. The app then checks for USB 4C4A:8057; it does not read or write flash.",
-                        color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 if (flashDeviceAvailable) {
                     Button(onClick = onReadBackup, enabled = !backupRunning) {
@@ -984,14 +983,14 @@ private fun DeviceScreen(
                         else Text("Read-only flash backup")
                     }
                     Text("Reads the 1 MiB flash twice and compares the chip CRC32. The loader is uploaded to RAM only; flash contents are not programmed.",
-                        color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 if (backupMessage != null) {
-                    Text(backupMessage, color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+                    Text(backupMessage, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 }
                 backupResult?.let { result ->
                     Text("Verified: " + result.bytes / 1024 + " KiB · SHA-256 " + result.sha256,
-                        color = Color(0xFF62D6A0), style = MaterialTheme.typography.bodySmall)
+                        color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = onExportDump) { Text("Export .bin") }
                         OutlinedButton(onClick = onExportMetadata) { Text("Export .json") }
@@ -1002,10 +1001,10 @@ private fun DeviceScreen(
         LazyColumn(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item { FlashMapPanel(snapshot = null) }
             items(devices, key = { it.id }) { device ->
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF242130))) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(device.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "MIDI device", fontWeight = FontWeight.Bold)
-                        Text(device.properties.getString(MidiDeviceInfo.PROPERTY_MANUFACTURER).orEmpty(), color = Color(0xFFB8B1C7))
+                        Text(device.properties.getString(MidiDeviceInfo.PROPERTY_MANUFACTURER).orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Button(onClick = if (connectedId == device.id) onDisconnect else ({ onConnect(device) })) {
                             Text(if (connectedId == device.id) "Disconnect" else "Connect and identify")
                         }
@@ -1056,7 +1055,7 @@ private fun SettingsScreen(
             Text(
                 appUpdateMessage,
                 Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                color = Color(0xFFB8B1C7),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall
             )
         }
@@ -1065,7 +1064,7 @@ private fun SettingsScreen(
             if (lastUpdated == 0L) "Catalogue has not been downloaded yet."
             else "Last successful update: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastUpdated))}",
             Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-            color = Color(0xFFB8B1C7)
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
             "Automatic update when the app opens if the local catalogue is at least 24 hours old. The cached catalogue remains available offline.",
@@ -1078,12 +1077,12 @@ private fun SettingsScreen(
         ) { Text(if (loading) "Updating catalogue…" else "Force reload online catalogue") }
         if (loading) LinearLoading()
         if (message != null) {
-            Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = Color(0xFFB8B1C7), style = MaterialTheme.typography.bodySmall)
+            Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         Text("Catalogue data is attributed to The Firmware Hub under CC BY 4.0. Firmware artwork and descriptions remain the property of their makers.", Modifier.padding(horizontal = 20.dp))
         TextButton(onClick = onOpenHub) {
-            Text("The Firmware Hub · thefirmwarehub.com ↗", color = Color(0xFFB89AFF))
+            Text("The Firmware Hub · thefirmwarehub.com ↗", color = MaterialTheme.colorScheme.primary)
         }
-        Text("Catalogue data is displayed in a mobile layout; the catalogue itself is not modified.", Modifier.padding(horizontal = 20.dp), color = Color(0xFF8F899D), style = MaterialTheme.typography.bodySmall)
+        Text("Catalogue data is displayed in a mobile layout; the catalogue itself is not modified.", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outline, style = MaterialTheme.typography.bodySmall)
     }
 }
