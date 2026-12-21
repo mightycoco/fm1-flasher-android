@@ -90,15 +90,12 @@ internal class UsbFlashBackup(
                 "Verified recovery backup saved as ${backup.dumpFile.name}. " +
                     "Writing ${plan.sectorAddresses.size} firmware sectors…"
             )
-            val resourceRanges = firmware.resources.mapNotNull { resource ->
-                resource.address?.let { it until (it + resource.data.size) }
-            }
             val sectorStates = MutableList(FLASH_SIZE / FirmwareFlashPlan.SECTOR_SIZE) { index ->
                 val address = index * FirmwareFlashPlan.SECTOR_SIZE
                 val region = when {
                     index < FirmwareFlashPlan.BOOT_AREA_SIZE / FirmwareFlashPlan.SECTOR_SIZE -> FlashRegion.BOOTLOADER
                     address >= FirmwareFlashPlan.FACTORY_DATA_START -> FlashRegion.RESERVED
-                    address >= firmware.flashImage.size && resourceRanges.any { address >= it.first && address < it.last + 1 } -> FlashRegion.DATA
+                    plan.dataRegions.any { address >= it.first && address < it.last + 1 } -> FlashRegion.DATA
                     address >= FirmwareFlashPlan.BOOT_AREA_SIZE && address < firmware.flashImage.size -> FlashRegion.FIRMWARE
                     else -> FlashRegion.UNKNOWN
                 }
