@@ -668,10 +668,12 @@ class MainActivity : ComponentActivity() {
 
     private fun runFirmwareFlash(device: UsbDevice, file: File) {
         if (backupRunning || flashRunning) {
+            file.delete()
             flashMessage = "Another USB backup or firmware operation is already in progress."
             return
         }
         val manager = getSystemService(USB_SERVICE) as? UsbManager ?: run {
+            file.delete()
             flashMessage = "Android USB service is unavailable."
             return
         }
@@ -690,6 +692,7 @@ class MainActivity : ComponentActivity() {
                     ).flashFirmware(file)
                 }
             }
+            file.delete()
             flashRunning = false
             result.onSuccess {
                 backupResult = it.backup
@@ -1259,7 +1262,14 @@ private fun DeviceScreen(
                             ) { Text("Connect") }
                         }
                     }
-                    if (!flashDeviceAvailable && connectedId == null && status.isNotBlank()) {
+                    val statusNeedsAttention = status.contains("failed", true) ||
+                        status.contains("could not", true) ||
+                        status.contains("no identity", true) ||
+                        status.contains("no download-mode", true) ||
+                        status.contains("not open", true)
+                    if (status.isNotBlank() && !flashDeviceAvailable &&
+                        (connectedId == null || checkingDownloadMode || statusNeedsAttention)
+                    ) {
                         Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                     if (usbPermissionPending) {
