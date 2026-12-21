@@ -2,6 +2,7 @@ package de.mightycoco.fm1flasher
 
 import android.content.Intent
 import android.app.PendingIntent
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
@@ -28,6 +29,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -66,6 +69,7 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -92,6 +96,9 @@ class MainActivity : ComponentActivity() {
     private var catalog by mutableStateOf<List<FirmwareEntry>>(emptyList())
     private var catalogLoading by mutableStateOf(false)
     private var catalogMessage by mutableStateOf<String?>(null)
+    private var appUpdate by mutableStateOf<AppUpdate?>(null)
+    private var appUpdateBusy by mutableStateOf(false)
+    private var appUpdateMessage by mutableStateOf<String?>(null)
     private var selectedTab by mutableStateOf(AppTab.LIBRARY)
     private var query by mutableStateOf("")
     private var selectedFirmware by mutableStateOf<FirmwareEntry?>(null)
@@ -230,7 +237,13 @@ class MainActivity : ComponentActivity() {
                                     lastUpdated = catalogRepository.lastFetchedAt(),
                                     loading = catalogLoading,
                                     message = catalogMessage,
+                                    appVersionName = installedAppVersionName(),
+                                    appUpdate = appUpdate,
+                                    appUpdateBusy = appUpdateBusy,
+                                    appUpdateMessage = appUpdateMessage,
                                     onForceRefresh = { refreshCatalog(force = true) },
+                                    onCheckForAppUpdates = { checkForAppUpdates() },
+                                    onInstallAppUpdate = { downloadAndInstallAppUpdate() },
                                     onOpenHub = { openUrl(FirmwareCatalogRepository.HUB_URL) }
                                 )
                             }
@@ -516,6 +529,73 @@ class MainActivity : ComponentActivity() {
             }
             backupMessage = if (copied.isSuccess) "Exported " + source.name else
                 "Export failed: " + (copied.exceptionOrNull()?.message ?: "unknown error")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun installedAppVersionName(): String =
+        packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+
+    private fun checkForAppUpdates() {
+        if (appUpdateBusy) return
+        appUpdateBusy = true
+        appUpdate = null
+        appUpdateMessage = "Checking GitHub for a release…"
+        lifecycleScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    AppUpdateManager.checkForUpdate(this@MainActivity)
+                }
+                appUpdate = result.update
+                appUpdateMessage = when {
+                    result.update != null -> "Version ${result.update.versionName} is available."
+                    !result.hasPublishedRelease -> "No published app release is available yet."
+                    else -> "You're up to date (version ${installedAppVersionName().removeSuffix("-debug")})."
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                appUpdateMessage = "Could not check for app updates: ${error.message ?: "network error"}"
+            } finally {
+                appUpdateBusy = false
+            }
+        }
+    }
+
+    private fun downloadAndInstallAppUpdate() {
+        val release = appUpdate ?: return
+        if (appUpdateBusy) return
+        if (!packageManager.canRequestPackageInstalls()) {
+            appUpdateMessage = "Allow FM-1 Flasher to install apps in Android settings, then return and tap Download and install update."
+            try {
+                startActivity(
+                    Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (error: ActivityNotFoundException) {
+                appUpdateMessage = "Android could not open the permission screen: ${error.message ?: "not available"}"
+            }
+            return
+        }
+
+        appUpdateBusy = true
+        appUpdateMessage = "Downloading and verifying version ${release.versionName}…"
+        lifecycleScope.launch {
+            try {
+                val apk = withContext(Dispatchers.IO) {
+                    AppUpdateManager.downloadAndVerify(this@MainActivity, release)
+                }
+                startActivity(AppUpdateManager.installIntent(this@MainActivity, apk))
+                appUpdateMessage = "Confirm the update in Android's installer."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                appUpdateMessage = "Could not install the update: ${error.message ?: "unknown error"}"
+            } finally {
+                appUpdateBusy = false
+            }
         }
     }
 
@@ -937,9 +1017,49 @@ private fun DeviceScreen(
 }
 
 @Composable
-private fun SettingsScreen(lastUpdated: Long, loading: Boolean, message: String?, onForceRefresh: () -> Unit, onOpenHub: () -> Unit) {
-    Column(Modifier.fillMaxSize()) {
+private fun SettingsScreen(
+    lastUpdated: Long,
+    loading: Boolean,
+    message: String?,
+    appVersionName: String,
+    appUpdate: AppUpdate?,
+    appUpdateBusy: Boolean,
+    appUpdateMessage: String?,
+    onForceRefresh: () -> Unit,
+    onCheckForAppUpdates: () -> Unit,
+    onInstallAppUpdate: () -> Unit,
+    onOpenHub: () -> Unit
+) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenHeader("Settings", "App and catalogue")
+        Text("App version: $appVersionName", Modifier.padding(horizontal = 20.dp))
+        Button(
+            onClick = onCheckForAppUpdates,
+            enabled = !appUpdateBusy,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Text(
+                if (!appUpdateBusy) "Check for updates"
+                else if (appUpdateMessage?.startsWith("Downloading") == true) "Downloading update…"
+                else "Checking for updates…"
+            )
+        }
+        if (appUpdate != null) {
+            Button(
+                onClick = onInstallAppUpdate,
+                enabled = !appUpdateBusy,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+            ) { Text("Download and install ${appUpdate.versionName}") }
+        }
+        if (appUpdateBusy) LinearLoading()
+        if (appUpdateMessage != null) {
+            Text(
+                appUpdateMessage,
+                Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                color = Color(0xFFB8B1C7),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
         Text("Firmware files are stored in the app's private storage.", Modifier.padding(horizontal = 20.dp))
         Text(
             if (lastUpdated == 0L) "Catalogue has not been downloaded yet."

@@ -18,11 +18,6 @@ require(signingCredentials.all { it == null } || signingCredentials.all { it != 
     "Set all Android signing environment variables to use the persistent signing key."
 }
 
-val workflowVersionCodeValue = providers.environmentVariable("ANDROID_VERSION_CODE").orNull
-val workflowVersionCode = workflowVersionCodeValue?.toIntOrNull()
-    ?: if (workflowVersionCodeValue == null) 1 else error("ANDROID_VERSION_CODE must be an integer.")
-require(workflowVersionCode > 0) { "ANDROID_VERSION_CODE must be positive." }
-
 android {
     namespace = "de.mightycoco.fm1flasher"
     compileSdk = 36
@@ -31,7 +26,7 @@ android {
         applicationId = "de.mightycoco.fm1flasher"
         minSdk = 26
         targetSdk = 36
-        versionCode = workflowVersionCode
+        versionCode = 1
         versionName = "0.1.0"
     }
 
@@ -48,7 +43,6 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             signingConfig = signingConfigs.findByName("persistent")
                 ?: signingConfigs.getByName("debug")
@@ -80,6 +74,7 @@ android {
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
