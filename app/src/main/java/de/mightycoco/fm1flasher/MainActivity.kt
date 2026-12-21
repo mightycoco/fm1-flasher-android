@@ -200,7 +200,7 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background,
                     contentColor = MaterialTheme.colorScheme.onBackground
                 ) {
-                    BackHandler(enabled = flashRunning || flashPreparing) { }
+                    BackHandler(enabled = flashRunning || flashPreparing || usbPermissionPending) { }
                     Scaffold(
                         containerColor = MaterialTheme.colorScheme.background,
                         bottomBar = {
@@ -208,7 +208,7 @@ class MainActivity : ComponentActivity() {
                                 AppTab.entries.forEach { tab ->
                                     NavigationBarItem(
                                         selected = selectedTab == tab,
-                                        enabled = (!flashRunning && !flashPreparing) || tab == AppTab.DEVICE,
+                                        enabled = (!flashRunning && !flashPreparing && !usbPermissionPending) || tab == AppTab.DEVICE,
                                         onClick = {
                                             selectedTab = tab
                                         },
@@ -615,8 +615,14 @@ class MainActivity : ComponentActivity() {
         val device = UsbMassStorageTransport.findDevice(manager)
         if (device == null) {
             usbFlashDevice = null
+            flashMapSnapshot = null
             flashMessage = "No FM-1 download-mode USB device (4C4A:8057) is connected."
             return
+        }
+        if (usbFlashDevice?.deviceName != device.deviceName ||
+            usbFlashDevice?.deviceId != device.deviceId
+        ) {
+            flashMapSnapshot = null
         }
         usbFlashDevice = device
         flashPreparing = true
