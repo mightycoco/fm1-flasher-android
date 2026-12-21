@@ -264,7 +264,10 @@ class MainActivity : ComponentActivity() {
                                     onDisconnect = { disconnectMidi() },
                                     onRequestDownloadMode = { requestDownloadMode() },
                                     onReadBackup = { requestFlashBackup() },
-                                    onFlashFirmware = { flashConfirmationFile = it },
+                                    onFlashFirmware = {
+                                        flashMessage = null
+                                        flashConfirmationFile = it
+                                    },
                                     onExportDump = { exportFlashDump() },
                                     onExportMetadata = { exportFlashMetadata() }
                                 )
@@ -298,25 +301,53 @@ class MainActivity : ComponentActivity() {
                     }
                     flashConfirmationFile?.let { firmware ->
                         AlertDialog(
-                            onDismissRequest = { flashConfirmationFile = null },
-                            title = { Text("Flash ${firmware.nameWithoutExtension}?") },
-                            text = {
-                                Text(
-                                    "The app will read and verify the full flash twice, save a recovery backup, " +
-                                        "then install this FM-1 firmware. It will never erase or write the first " +
-                                        "16 KiB (bootloader) or the final 4 KiB (factory data). Keep the device " +
-                                        "connected and powered until verification finishes. Unsupported or " +
-                                        "incompatible packages are rejected before any flash write."
-                                )
-                            },
-                            confirmButton = {
-                                Button(onClick = {
+                            onDismissRequest = {
+                                if (!flashRunning && !usbPermissionPending) {
                                     flashConfirmationFile = null
-                                    requestFirmwareFlash(firmware)
-                                }) { Text("Back up and flash") }
+                                }
+                            },
+                            title = { Text("Flash ${firmware.nameWithoutExtension}?") },
+                            confirmButton = {
+                                Button(
+                                    onClick = { requestFirmwareFlash(firmware) },
+                                    enabled = !flashRunning && !usbPermissionPending
+                                ) {
+                                    if (flashRunning || usbPermissionPending) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                            Text(if (usbPermissionPending) "Waiting for permission" else "Flashing")
+                                        }
+                                    } else {
+                                        Text("Back up and flash")
+                                    }
+                                }
+                            },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        "The app will read and verify the full flash twice, save a recovery backup, " +
+                                            "then install this FM-1 firmware. It will never erase or write the first " +
+                                            "16 KiB (bootloader) or the final 4 KiB (factory data). Keep the device " +
+                                            "connected and powered until verification finishes. Unsupported or " +
+                                            "incompatible packages are rejected before any flash write."
+                                    )
+                                    if (usbPermissionPending || flashRunning || flashMessage != null) {
+                                        Text(
+                                            flashMessage ?: "Preparing firmware flash…",
+                                            color = MaterialTheme.colorScheme.primary,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
                             },
                             dismissButton = {
-                                TextButton(onClick = { flashConfirmationFile = null }) { Text("Cancel") }
+                                TextButton(
+                                    onClick = { flashConfirmationFile = null },
+                                    enabled = !flashRunning && !usbPermissionPending
+                                ) { Text("Close") }
                             }
                         )
                     }
@@ -604,7 +635,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestFirmwareFlash(file: File) {
-        if (backupRunning || flashRunning || usbPermissionPending) return
+        if (backupRunning || flashRunning || usbPermissionPending) {
+            flashMessage = "Another USB backup or firmware operation is already in progress."
+            return
+        }
         val firmwareDirectory = File(filesDir, "firmware").canonicalFile
         val selectedFile = runCatching { file.canonicalFile }.getOrNull()
         if (selectedFile == null || selectedFile.parentFile != firmwareDirectory ||
@@ -635,13 +669,24 @@ class MainActivity : ComponentActivity() {
             val permissionIntent = PendingIntent.getBroadcast(
                 this, 1, Intent(usbPermissionAction).setPackage(packageName), flags
             )
-            manager.requestPermission(device, permissionIntent)
+            runCatching { manager.requestPermission(device, permissionIntent) }
+                .onFailure {
+                    pendingFirmwareFlash = null
+                    usbPermissionPending = false
+                    flashMessage = "Could not request USB permission: ${it.message ?: "unknown error"}."
+                }
         }
     }
 
     private fun runFirmwareFlash(device: UsbDevice, file: File) {
-        if (backupRunning || flashRunning) return
-        val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
+        if (backupRunning || flashRunning) {
+            flashMessage = "Another USB backup or firmware operation is already in progress."
+            return
+        }
+        val manager = getSystemService(USB_SERVICE) as? UsbManager ?: run {
+            flashMessage = "Android USB service is unavailable."
+            return
+        }
         flashRunning = true
         flashMessage = "Preparing a verified recovery backup…"
         lifecycleScope.launch {
@@ -661,6 +706,7 @@ class MainActivity : ComponentActivity() {
                 backupResult = it.backup
                 flashMessage = "Installed ${it.packageIdentity}; ${it.sectorsWritten} sectors verified. " +
                     "Recovery backup: ${it.backup.dumpFile.name}. Restart the FM-1 to load the firmware."
+                flashConfirmationFile = null
                 refreshLocalFiles()
             }.onFailure {
                 flashMessage = "Firmware flash stopped: ${it.message ?: "unknown error"}. " +
