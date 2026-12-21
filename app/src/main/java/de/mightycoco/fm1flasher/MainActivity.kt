@@ -1225,7 +1225,7 @@ private fun DeviceScreen(
         if (flashRunning || flashMapSnapshot != null) {
             FlashMapPanel(flashMapSnapshot)
         }
-        if (flashMessage != null && (!flashRunning || flashMapSnapshot == null)) {
+        if (flashMessage != null && !usbPermissionPending && (!flashRunning || flashMapSnapshot == null)) {
             Text(
                 flashMessage,
                 Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
