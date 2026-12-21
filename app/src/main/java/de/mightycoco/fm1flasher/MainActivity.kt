@@ -1202,8 +1202,10 @@ private fun DeviceScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = onScan, enabled = !flashRunning && !usbPermissionPending) {
-                            Text("Scan")
+                        if (connectedId == null && !flashDeviceAvailable) {
+                            TextButton(onClick = onScan, enabled = !flashRunning && !usbPermissionPending) {
+                                Text("Scan")
+                            }
                         }
                     }
                     Row(
@@ -1335,11 +1337,12 @@ private fun DeviceScreen(
                             Text(formatBytes(file.length()), color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelSmall)
                         }
-                        Button(
-                            onClick = { onFlashFirmware(file) },
-                            enabled = readyToFlash,
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
-                        ) { Text("Flash") }
+                        if (readyToFlash) {
+                            Button(
+                                onClick = { onFlashFirmware(file) },
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
+                            ) { Text("Flash") }
+                        }
                     }
                 }
             }
