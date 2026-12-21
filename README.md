@@ -37,6 +37,14 @@ gradle assembleDebug
 
 Configure the repository Actions secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` with the persistent signing key used for the app. Keep the original keystore and passwords safe: Android requires the same signing key for future updates.
 
+`ANDROID_KEYSTORE_BASE64` must be the Base64 encoding of the keystore file's binary contents, not its path or a Base64-encoded text file. On Windows PowerShell, get the value with:
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes(".\fm1-flasher-signing.jks"))
+```
+
+Copy the output into the `ANDROID_KEYSTORE_BASE64` Actions secret. The workflow checks that the decoded keystore can be opened with the supplied store password and key alias before building.
+
 After a successful **Android CI** run on `main`, the release workflow runs automatically and creates a **minor** release. It ignores the CI run for its own version commit to avoid creating releases in a loop. To create a major release manually, open **Actions → Release Android APK → Run workflow**, select the `main` branch, and choose **major** (manual **minor** runs are also available). The workflow updates `versionName` and `versionCode` in `app/build.gradle.kts`, builds and signs the APK, pushes the version commit and tag, and publishes the APK with a SHA-256 checksum on GitHub Releases.
 
 In the installed app, open **Settings → Check for updates**. If a newer release is available, choose **Download and install**. Android may first ask you to allow FM-1 Flasher to install apps; enable that permission, return to the app, and tap the install button again. Review and confirm the installation in Android's installer.

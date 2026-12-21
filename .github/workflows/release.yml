@@ -130,6 +130,12 @@ jobs:
         run: |
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/fm1-flasher-signing.jks"
           chmod 600 "$RUNNER_TEMP/fm1-flasher-signing.jks"
+          if ! keytool -list -keystore "$RUNNER_TEMP/fm1-flasher-signing.jks" \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+            -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::The signing keystore is unreadable or its password/alias is incorrect. Set ANDROID_KEYSTORE_BASE64 to the Base64-encoded binary keystore, and verify the other signing secrets."
+            exit 1
+          fi
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/fm1-flasher-signing.jks" >> "$GITHUB_ENV"
 
       - name: Build signed release APK
