@@ -26,8 +26,17 @@ internal class UsbMassStorageTransport private constructor(
         const val VENDOR_ID = 0x4C4A
         const val PRODUCT_ID = 0x8057
         private const val TIMEOUT = 10_000
+        private const val DRAIN_TIMEOUT = 100
         private const val CBW = 0x43425355
         private const val CSW = 0x53425355
+        private const val USB_DIR_OUT = 0x00
+        private const val USB_TYPE_CLASS = 0x20
+        private const val USB_RECIP_INTERFACE = 0x01
+        private const val USB_TYPE_STANDARD = 0x00
+        private const val USB_RECIP_ENDPOINT = 0x02
+        private const val CLEAR_FEATURE = 0x01
+        private const val ENDPOINT_HALT = 0x00
+        private const val BULK_ONLY_RESET = 0xFF
 
         fun findDevice(manager: UsbManager): UsbDevice? =
             manager.deviceList.values.firstOrNull {
@@ -64,7 +73,7 @@ internal class UsbMassStorageTransport private constructor(
                 conn.close()
                 error("Could not claim the FM-1 USB mass-storage interface.")
             }
-            return UsbMassStorageTransport(conn, intf, epIn, epOut)
+            return UsbMassStorageTransport(conn, intf, epIn, epOut).also { it.drainPendingInput() }
         }
     }
 
@@ -96,28 +105,37 @@ internal class UsbMassStorageTransport private constructor(
         var result = ByteArray(0)
         var earlyStatus: ByteArray? = null
         if (dataInLength > 0) {
-            result = ByteArray(dataInLength)
-            var offset = 0
+            val packetSize = input.maxPacketSize.coerceAtLeast(1)
+            val readSize = ((dataInLength + packetSize - 1) / packetSize) * packetSize
+            val transferBuffer = ByteArray(readSize)
             var staleStatuses = 0
-            while (offset < result.size) {
-                val count = connection.bulkTransfer(input, result, offset, result.size - offset, TIMEOUT)
-                if (count <= 0) break
-                if (count == 13 && getLe32(result, offset) == CSW) {
-                    val returnedTag = getLe32(result, offset + 4)
+            var received = connection.bulkTransfer(input, transferBuffer, transferBuffer.size, TIMEOUT)
+            while (received > 0) {
+                if (received == 13 && getLe32(transferBuffer, 0) == CSW) {
+                    val returnedTag = getLe32(transferBuffer, 4)
                     if (returnedTag == tag) {
-                        earlyStatus = result.copyOfRange(offset, offset + 13)
+                        earlyStatus = transferBuffer.copyOfRange(0, 13)
                         break
                     }
-                    if (staleStatuses++ < 2) continue
+                    if (staleStatuses++ < 2) {
+                        received = connection.bulkTransfer(input, transferBuffer, transferBuffer.size, TIMEOUT)
+                        continue
+                    }
+                    resetRecovery()
+                    error("Stale USB status wrappers remained while reading data for $commandLabel.")
                 }
-                offset += count
+                if (received > dataInLength) {
+                    resetRecovery()
+                    error(
+                        "USB data-in overflow for $commandLabel: received $received bytes, " +
+                            "expected at most $dataInLength."
+                    )
+                }
+                result = transferBuffer.copyOf(received)
+                break
             }
-            if (offset != dataInLength && earlyStatus == null) {
-                readStatus(commandLabel)
-                error(
-                    "Short USB data-in transfer for $commandLabel: received $offset of " +
-                        "$dataInLength bytes."
-                )
+            if (received <= 0 && earlyStatus == null) {
+                clearEndpointHalt(input)
             }
         } else if (dataOut != null && dataOut.isNotEmpty()) {
             writeBulk(dataOut, "command data for $commandLabel")
@@ -134,7 +152,14 @@ internal class UsbMassStorageTransport private constructor(
             1 -> throw ScsiCommandRefused("FM-1 refused SCSI command $commandLabel.")
             else -> error("USB mass-storage phase error for $commandLabel.")
         }
-        return result.copyOf(if (earlyStatus == null) result.size else 0)
+        return result
+    }
+
+    private fun drainPendingInput() {
+        val bytes = ByteArray(input.maxPacketSize.coerceAtLeast(64) * 8)
+        repeat(4) {
+            if (connection.bulkTransfer(input, bytes, bytes.size, DRAIN_TIMEOUT) <= 0) return
+        }
     }
 
     private fun writeBulk(bytes: ByteArray, label: String) {
@@ -145,19 +170,48 @@ internal class UsbMassStorageTransport private constructor(
     }
 
     private fun readStatus(commandLabel: String): ByteArray {
-        val bytes = ByteArray(13)
-        var offset = 0
-        while (offset < bytes.size) {
-            val received = connection.bulkTransfer(input, bytes, offset, bytes.size - offset, TIMEOUT)
-            if (received <= 0) {
-                error(
-                    "Could not read USB mass-storage status wrapper for $commandLabel " +
-                        "($offset of ${bytes.size} bytes received; USB returned $received)."
-                )
+        val bytes = ByteArray(maxOf(512, input.maxPacketSize))
+        var lastResult = -1
+        repeat(3) {
+            val received = connection.bulkTransfer(input, bytes, bytes.size, TIMEOUT)
+            lastResult = received
+            if (received == 13 && getLe32(bytes, 0) == CSW) {
+                val returnedTag = getLe32(bytes, 4)
+                if (returnedTag == tag) return bytes.copyOf(13)
             }
-            offset += received
+            if (received <= 0) clearEndpointHalt(input)
         }
-        return bytes
+        resetRecovery()
+        error(
+            "Could not read USB mass-storage status wrapper for $commandLabel " +
+                "(USB returned $lastResult; command tag $tag). USB transport was reset."
+        )
+    }
+
+    private fun clearEndpointHalt(endpoint: UsbEndpoint) {
+        connection.controlTransfer(
+            USB_DIR_OUT or USB_TYPE_STANDARD or USB_RECIP_ENDPOINT,
+            CLEAR_FEATURE,
+            ENDPOINT_HALT,
+            endpoint.address,
+            null,
+            0,
+            TIMEOUT
+        )
+    }
+
+    private fun resetRecovery() {
+        connection.controlTransfer(
+            USB_DIR_OUT or USB_TYPE_CLASS or USB_RECIP_INTERFACE,
+            BULK_ONLY_RESET,
+            0,
+            usbInterface.id,
+            null,
+            0,
+            TIMEOUT
+        )
+        clearEndpointHalt(input)
+        clearEndpointHalt(output)
     }
 
     private fun putLe32(target: ByteArray, offset: Int, value: Int) {
