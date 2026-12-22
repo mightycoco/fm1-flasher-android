@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -23,13 +25,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-enum class FlashRegion(val label: String, val color: Color) {
-    BOOTLOADER("Bootloader", Color(0xFF64748B)),
-    FIRMWARE("Firmware", Color(0xFF3977D5)),
-    DATA("Data", Color(0xFFD18A32)),
-    USER_DATA("User data", Color(0xFF159A83)),
-    RESERVED("Reserved", Color(0xFF766B8C)),
-    UNKNOWN("Unknown", Color(0xFF484552))
+enum class FlashRegion {
+    BOOTLOADER, FIRMWARE, DATA, USER_DATA, RESERVED, UNKNOWN
 }
 
 enum class FlashSectorStatus {
@@ -64,40 +61,35 @@ data class FlashMapSnapshot(
 
 @Composable
 fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
+    if (snapshot == null) return
     Card(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text("Flash map", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            if (snapshot == null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Flash sectors", fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
                 Text(
-                    "Flash layout has not been read. Sector positions and region boundaries will appear here only after the device's flash geometry and contents have been identified.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
+                    "${snapshot.progress?.percent ?: 0}%",
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
                 )
-                Text(
-                    "The map is designed for up to 256 individually visible sectors in a 16 × 16 grid. The actual sector count and layout will come from the connected device, not from assumptions.",
-                    color = MaterialTheme.colorScheme.outline,
-                    style = MaterialTheme.typography.labelSmall
-                )
-                return@Column
             }
-
             Text(
-                "${snapshot.chipName} · ${formatFlashBytes(snapshot.capacityBytes)} · ${snapshot.sectorSizeBytes} B sectors · ${snapshot.sectors.size} sectors",
+                "${snapshot.chipName} · ${formatFlashBytes(snapshot.capacityBytes)} · ${snapshot.sectors.size} × ${snapshot.sectorSizeBytes / 1024} KiB",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall
+                style = MaterialTheme.typography.labelSmall
             )
-
             LazyVerticalGrid(
                 columns = GridCells.Fixed(16),
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                modifier = Modifier.fillMaxWidth().height(224.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                userScrollEnabled = false
             ) {
                 items(snapshot.sectors, key = { it.index }) { sector ->
                     val color = when (sector.status) {
@@ -105,60 +97,57 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
                         FlashSectorStatus.VERIFIED -> MaterialTheme.colorScheme.primary
                         FlashSectorStatus.FAILED -> MaterialTheme.colorScheme.error
                         FlashSectorStatus.ERASE_PENDING, FlashSectorStatus.WRITE_PENDING -> MaterialTheme.colorScheme.secondary
-                        FlashSectorStatus.UNTOUCHED -> sector.region.color
+                        FlashSectorStatus.UNTOUCHED -> flashRegionColor(sector.region)
                     }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(color, RoundedCornerShape(3.dp))
-                            .padding(vertical = 5.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            sector.index.toString(16).uppercase().padStart(2, '0'),
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
+                            .height(12.dp)
+                            .background(color, RoundedCornerShape(2.dp))
+                    )
                 }
             }
-
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FlashLegend(FlashRegion.BOOTLOADER.label, FlashRegion.BOOTLOADER.color)
-                    FlashLegend(FlashRegion.FIRMWARE.label, FlashRegion.FIRMWARE.color)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FlashLegend(FlashRegion.DATA.label, FlashRegion.DATA.color)
-                    FlashLegend(FlashRegion.USER_DATA.label, FlashRegion.USER_DATA.color)
-                    FlashLegend(FlashRegion.RESERVED.label, FlashRegion.RESERVED.color)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FlashLegend("Active", MaterialTheme.colorScheme.tertiary)
-                    FlashLegend("Verified", MaterialTheme.colorScheme.primary)
-                    FlashLegend("Error", MaterialTheme.colorScheme.error)
-                }
-            }
-
             snapshot.progress?.let { progress ->
                 Text(
-                    "${progress.operation} · ${progress.phase}",
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    progress.currentSector?.let { "Current sector: 0x${it.toString(16).uppercase()} · ${progress.completedSectors}/${progress.totalSectors} complete" }
-                        ?: "${progress.completedSectors}/${progress.totalSectors} sectors complete",
+                    progress.currentSector?.let {
+                        "${progress.phase} · sector 0x${(it * snapshot.sectorSizeBytes).toString(16).uppercase().padStart(5, '0')} · ${progress.completedSectors}/${progress.totalSectors}"
+                    } ?: "${progress.phase} · ${progress.completedSectors}/${progress.totalSectors} sectors",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.labelSmall
                 )
                 androidx.compose.material3.LinearProgressIndicator(
                     progress = { progress.percent / 100f },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("${progress.percent}%", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                FlashLegend("Boot", flashRegionColor(FlashRegion.BOOTLOADER))
+                FlashLegend("Firmware", flashRegionColor(FlashRegion.FIRMWARE))
+                FlashLegend("Data", flashRegionColor(FlashRegion.DATA))
+                FlashLegend("Reserved", flashRegionColor(FlashRegion.RESERVED))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                FlashLegend("Active", MaterialTheme.colorScheme.tertiary)
+                FlashLegend("Verified", MaterialTheme.colorScheme.primary)
+                FlashLegend("Failed", MaterialTheme.colorScheme.error)
             }
         }
     }
+}
+
+private fun flashRegionColor(region: FlashRegion): Color = when (region) {
+    FlashRegion.BOOTLOADER -> Color(0xFF64748B)
+    FlashRegion.FIRMWARE -> Color(0xFF3977D5)
+    FlashRegion.DATA -> Color(0xFFD18A32)
+    FlashRegion.USER_DATA -> Color(0xFF159A83)
+    FlashRegion.RESERVED -> Color(0xFF766B8C)
+    FlashRegion.UNKNOWN -> Color(0xFF484552)
 }
 
 @Composable

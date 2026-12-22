@@ -43,7 +43,8 @@ internal class UsbFlashBackup(
     private val device: UsbDevice,
     private val backupDirectory: File,
     private val onProgress: (String) -> Unit,
-    private val onBackupSaved: (FlashBackupResult) -> Unit = {}
+    private val onBackupSaved: (FlashBackupResult) -> Unit = {},
+    private val onFlashMap: (FlashMapSnapshot) -> Unit = {}
 ) {
     companion object {
         private const val IDENTIFY = 0xFC40
@@ -89,6 +90,36 @@ internal class UsbFlashBackup(
                 "Verified recovery backup saved as ${backup.dumpFile.name}. " +
                     "Writing ${plan.sectorAddresses.size} firmware sectors…"
             )
+            val sectorStates = MutableList(FLASH_SIZE / FirmwareFlashPlan.SECTOR_SIZE) { index ->
+                val address = index * FirmwareFlashPlan.SECTOR_SIZE
+                val region = when {
+                    index < FirmwareFlashPlan.BOOT_AREA_SIZE / FirmwareFlashPlan.SECTOR_SIZE -> FlashRegion.BOOTLOADER
+                    address >= FirmwareFlashPlan.FACTORY_DATA_START -> FlashRegion.RESERVED
+                    plan.dataRegions.any { address >= it.first && address < it.last + 1 } -> FlashRegion.DATA
+                    address >= FirmwareFlashPlan.BOOT_AREA_SIZE && address < firmware.flashImage.size -> FlashRegion.FIRMWARE
+                    else -> FlashRegion.UNKNOWN
+                }
+                FlashSector(index, region)
+            }
+            var completedSectors = 0
+            fun publishMap(phase: String, currentAddress: Int?) {
+                onFlashMap(
+                    FlashMapSnapshot(
+                        chipName = "FM-1 flash",
+                        capacityBytes = FLASH_SIZE.toLong(),
+                        sectorSizeBytes = FirmwareFlashPlan.SECTOR_SIZE,
+                        sectors = sectorStates.toList(),
+                        progress = FlashProgress(
+                            operation = "Firmware",
+                            phase = phase,
+                            currentSector = currentAddress?.div(FirmwareFlashPlan.SECTOR_SIZE),
+                            completedSectors = completedSectors,
+                            totalSectors = plan.sectorAddresses.size
+                        )
+                    )
+                )
+            }
+            publishMap("Ready", null)
             plan.sectorAddresses.forEachIndexed { index, address ->
                 require(address >= FirmwareFlashPlan.BOOT_AREA_SIZE &&
                     address < FirmwareFlashPlan.FACTORY_DATA_START &&
@@ -98,17 +129,51 @@ internal class UsbFlashBackup(
                     "Writing sector ${index + 1} of ${plan.sectorAddresses.size} " +
                         "at 0x${address.toString(16).uppercase()}…"
                 )
-                writeAndVerifySector(usb, address, plan.target.copyOfRange(
-                    address,
-                    address + FirmwareFlashPlan.SECTOR_SIZE
-                ))
+                val sectorIndex = address / FirmwareFlashPlan.SECTOR_SIZE
+                try {
+                    writeAndVerifySector(
+                        usb,
+                        address,
+                        plan.target.copyOfRange(address, address + FirmwareFlashPlan.SECTOR_SIZE)
+                    ) { status ->
+                        sectorStates[sectorIndex] = sectorStates[sectorIndex].copy(status = status)
+                        publishMap(
+                            when (status) {
+                                FlashSectorStatus.ERASING -> "Erasing"
+                                FlashSectorStatus.WRITING -> "Writing"
+                                FlashSectorStatus.VERIFYING -> "Verifying"
+                                FlashSectorStatus.VERIFIED -> "Verified"
+                                FlashSectorStatus.FAILED -> "Failed"
+                                else -> status.name.lowercase()
+                            },
+                            address
+                        )
+                    }
+                } catch (error: Exception) {
+                    sectorStates[sectorIndex] = sectorStates[sectorIndex].copy(status = FlashSectorStatus.FAILED)
+                    publishMap("Failed", address)
+                    throw error
+                }
+                completedSectors++
+                publishMap("Writing", address)
             }
 
+            publishMap("Final CRC32", null)
             onProgress("Checking final flash CRC32…")
             val expectedCrc = CRC32().apply { update(plan.target) }.value
-            check(chipCrc32(usb, FirmwareFlashPlan.FLASH_SIZE) == expectedCrc) {
-                "Final flash CRC32 does not match the planned firmware. Keep the saved recovery backup."
+            try {
+                check(chipCrc32(usb, FirmwareFlashPlan.FLASH_SIZE) == expectedCrc) {
+                    "Final flash CRC32 does not match the planned firmware. Keep the saved recovery backup."
+                }
+            } catch (error: Exception) {
+                plan.sectorAddresses.forEach { address ->
+                    val sectorIndex = address / FirmwareFlashPlan.SECTOR_SIZE
+                    sectorStates[sectorIndex] = sectorStates[sectorIndex].copy(status = FlashSectorStatus.FAILED)
+                }
+                publishMap("CRC failed", null)
+                throw error
             }
+            publishMap("Complete", null)
             return FlashFirmwareResult(firmware.identity, plan.sectorAddresses.size, backup)
         }
     }
@@ -268,11 +333,14 @@ internal class UsbFlashBackup(
     private fun writeAndVerifySector(
         usb: UsbMassStorageTransport,
         address: Int,
-        expected: ByteArray
+        expected: ByteArray,
+        onSectorStatus: (FlashSectorStatus) -> Unit = {}
     ) {
         require(expected.size == FirmwareFlashPlan.SECTOR_SIZE)
         repeat(2) { attempt ->
+            onSectorStatus(FlashSectorStatus.ERASING)
             call(usb, ERASE_SECTOR, be32(address.toLong()))
+            onSectorStatus(FlashSectorStatus.WRITING)
             var offset = 0
             while (offset < expected.size) {
                 val chunk = expected.copyOfRange(offset, minOf(offset + WRITE_CHUNK, expected.size))
@@ -284,12 +352,17 @@ internal class UsbFlashBackup(
                 }
                 offset += chunk.size
             }
+            onSectorStatus(FlashSectorStatus.VERIFYING)
             val actual = usb.execute(
                 cdb(READ_FLASH, be32(address.toLong()) + be16(expected.size)),
                 dataInLength = expected.size
             )
-            if (actual.contentEquals(expected)) return
+            if (actual.contentEquals(expected)) {
+                onSectorStatus(FlashSectorStatus.VERIFIED)
+                return
+            }
             if (attempt == 1) {
+                onSectorStatus(FlashSectorStatus.FAILED)
                 error("Sector verification failed at 0x${address.toString(16).uppercase()} after one retry.")
             }
             onProgress("Sector verification mismatch; retrying 0x${address.toString(16).uppercase()}…")
