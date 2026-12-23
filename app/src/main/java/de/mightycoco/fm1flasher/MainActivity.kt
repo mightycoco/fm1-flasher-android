@@ -1228,6 +1228,9 @@ private fun LibraryScreen(
                     val isOlderPackage = latestPackageVerified && packageVersion != null &&
                         catalogueVersion != null &&
                         compareFirmwareVersions(packageVersion, catalogueVersion)?.let { it < 0 } == true
+                    val catalogueUpdateAvailable = canUpdate && packageVersion != null &&
+                        catalogueVersion != null &&
+                        compareFirmwareVersions(packageVersion, catalogueVersion)?.let { it < 0 } == true
                     var actionsExpanded by remember(file.name) { mutableStateOf(false) }
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1254,8 +1257,14 @@ private fun LibraryScreen(
                                     listOfNotNull(matched.maker, matched.version.takeIf(String::isNotBlank)?.let { "v$it" }).joinToString(" · "),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall
                                 )
-                                Text("${formatBytes(file.length())} · ${if (matched != null) "Downloaded package" else "Local file"}",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("${formatBytes(file.length())} · ${if (matched != null) "Downloaded package" else "Local file"}",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                    if (catalogueUpdateAvailable) {
+                                        Text("Update available", color = MaterialTheme.colorScheme.tertiary,
+                                            style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (updatingFirmwareId == matched?.id) {
