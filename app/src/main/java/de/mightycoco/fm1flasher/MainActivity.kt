@@ -1311,6 +1311,8 @@ private fun LibraryScreen(
                         }
                         .maxByOrNull { firmwareIdPrefix(it.id).length }
                     val latestPackageVerified = matched?.let { verifiedCataloguePackages[it.id] == true } == true
+                    val catalogueUpdateAvailable =
+                        file.name in outdatedCataloguePackages && matched?.canDownload == true
                     val canUpdate = matched?.canDownload == true &&
                         catalogueUpdateAvailable && !latestPackageVerified
                     val isFlashable = file.isFile && file.extension.equals("fwsc", ignoreCase = true) &&
@@ -1320,8 +1322,6 @@ private fun LibraryScreen(
                     val isOlderPackage = latestPackageVerified && packageVersion != null &&
                         catalogueVersion != null &&
                         compareFirmwareVersions(packageVersion, catalogueVersion)?.let { it < 0 } == true
-                    val catalogueUpdateAvailable =
-                        file.name in outdatedCataloguePackages && matched?.canDownload == true
                     var actionsExpanded by remember(file.name) { mutableStateOf(false) }
                     Card(
                         onClick = { matched?.let(onSelect) },
