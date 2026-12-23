@@ -1378,7 +1378,7 @@ private fun firmwareIdPrefix(id: String): String {
 private fun expectedFirmwareFileName(firmware: FirmwareEntry): String {
     val safeId = firmwareIdPrefix(firmware.id).removeSuffix("-")
     val rawVersion = firmware.version.ifBlank {
-        firmware.tag ?: runCatching {
+        firmware.tag?.takeIf(String::isNotBlank) ?: runCatching {
             val path = java.net.URL(requireNotNull(firmware.releaseUrl)).path
             java.net.URLDecoder.decode(path.substringAfterLast('/'), "UTF-8")
         }.getOrDefault("")
