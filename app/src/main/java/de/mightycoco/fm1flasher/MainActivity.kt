@@ -2146,3 +2146,4 @@ private fun SettingsScreen(
         }
         Text("Catalogue data is displayed in a mobile layout; the catalogue itself is not modified.", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outline, style = MaterialTheme.typography.bodySmall)
     }
+}
