@@ -1563,24 +1563,27 @@ private fun isCatalogueDownload(file: File, entry: FirmwareEntry): Boolean = run
     actual.equals(metadata.optString("sha256"), ignoreCase = true)
 }.getOrDefault(false)
 
-private fun verifyCataloguePackage(file: File, entry: FirmwareEntry): Boolean = try {
-    if (importedFirmwareMarkerFile(file).exists() || !file.isFile || file.length() != entry.packageSize) {
-        return false
-    }
-    val digest = java.security.MessageDigest.getInstance("SHA-256")
-    file.inputStream().buffered().use { input ->
-        val buffer = ByteArray(32 * 1024)
-        while (true) {
-            val count = input.read(buffer)
-            if (count < 0) break
-            digest.update(buffer, 0, count)
+private fun verifyCataloguePackage(file: File, entry: FirmwareEntry): Boolean {
+    return try {
+        if (importedFirmwareMarkerFile(file).exists() || !file.isFile || file.length() != entry.packageSize) {
+            false
+        } else {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered().use { input ->
+                val buffer = ByteArray(32 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                .equals(entry.sha256, ignoreCase = true)
         }
+    } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        false
     }
-    digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        .equals(entry.sha256, ignoreCase = true)
-} catch (error: Exception) {
-    if (error is CancellationException) throw error
-    false
 }
 
 private fun localFirmwareNeedsUpdate(entry: FirmwareEntry, files: List<File>): Boolean {
