@@ -73,11 +73,13 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Flash sectors", fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
-                Text(
-                    "${snapshot.progress?.percent ?: 0}%",
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold
-                )
+                snapshot.progress?.let { progress ->
+                    Text(
+                        "${progress.percent}%",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
             Text(
                 "${snapshot.chipName} · ${formatFlashBytes(snapshot.capacityBytes)} · ${snapshot.sectors.size} × ${snapshot.sectorSizeBytes / 1024} KiB",
