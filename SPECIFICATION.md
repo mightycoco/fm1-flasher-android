@@ -10,6 +10,7 @@ This document records agreed product behavior and is the source of truth for imp
 - Show the local package size without redundant labels such as "Downloaded package" or "Local file".
 - If the catalogue contains a version newer than a catalogue-managed local package, show the short status **Update available** beside its size in a distinct accent color.
 - Show **Update available** only when the local package version and catalogue version can be compared and the catalogue version is newer. Do not show it for imported files, unknown/unparseable versions, equal versions, or newer local versions.
+- Tapping a catalogue-linked Library package opens the same firmware details dialog used by Browse. The dialog offers **Update** when a verified newer catalogue package is available and never offers **Download** from the Library.
 - The Library action menu contains Delete, Update, Flash, and Rollback as applicable. Update is enabled only when a verified catalogue package is available and the latest catalogue package is not already present locally. Rollback is enabled only when an older package is available and flashable.
 - Keep the Library visually compact. Avoid explanatory status paragraphs that duplicate the controls or package metadata.
 
@@ -19,11 +20,13 @@ This document records agreed product behavior and is the source of truth for imp
 - Refresh the catalogue in the background when the cache is missing, invalid, or at least 24 hours old.
 - Provide a manual force-reload action in Settings.
 - Preserve the last known good cache if a refresh fails.
-- Use catalogue-provided user-facing metadata (description, display name, author, categories, and available demo/resource links) in firmware details. Keep technical identifiers and hardware details secondary.
+- Use catalogue-provided user-facing metadata (description, display name, author, categories, and available demo/resource links) in firmware details. Read the firmware description from the Hub's `what` field, with `text` and `description` as compatibility fallbacks. Keep technical identifiers and hardware details secondary.
+- Keep the Video, Play, Editor, and Cheat sheet links together on one horizontally scrollable row.
+- Show the firmware version and **View details** on the same line in catalogue and Library cards.
 - Open catalogue video links externally; do not embed playback in the app.
-- In the Browse details dialog, show **Update** instead of **Download** when a newer catalogue version is available than a catalogue-managed local package. Otherwise show **Download** only when the exact version is not already in the Library.
+- In the Browse details dialog, show **Update** instead of **Download** when a newer catalogue version is available than a catalogue-managed local package. Otherwise show **Download** only when the exact version is not already in the Library and a verified package is available. Do not show a generic **Download available** label on catalogue cards.
 - In Library-originated firmware details, do not offer a Download action; offer **Update** only when a verified newer catalogue package is available.
-- Tapping the Library update-complete snackbar opens the same firmware details dialog.
+- The update-complete snackbar is available from Browse and Library. Tapping it opens the same firmware details dialog.
 - Button labels use "Download" and "Update", never expose the .fwsc file extension.
 - Download firmware packages only from the maker's GitHub release and verify the catalogue-declared size and SHA-256 before adding a package to the Library.
 

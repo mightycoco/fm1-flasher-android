@@ -234,7 +234,7 @@ class FirmwareCatalogRepository(private val context: Context) {
                         id = item.string("id") ?: item.string("identity") ?: "${name}_${index}",
                         name = name,
                         maker = item.string("maker") ?: item.string("author") ?: "Unknown maker",
-                        description = item.string("text") ?: item.string("description").orEmpty(),
+                        description = item.string("what") ?: item.string("text") ?: item.string("description").orEmpty(),
                         version = item.string("version").orEmpty(),
                         imageUrl = (item.string("card") ?: item.string("picture") ?: item.string("image"))?.let(::absoluteHubUrl)?.takeIf { it.startsWith("https://") },
                         releaseUrl = item.string("release"),
