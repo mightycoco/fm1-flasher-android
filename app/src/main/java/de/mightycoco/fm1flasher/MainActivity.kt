@@ -199,9 +199,9 @@ class MainActivity : ComponentActivity() {
             usbPermissionPending = false
             val current = (getSystemService(USB_SERVICE) as? UsbManager)
                 ?.let { UsbMassStorageTransport.findDevice(it) }
-            val stillCurrent = device != null && current?.deviceName == device.deviceName &&
-                current.deviceId == device.deviceId && expectedName == device.deviceName &&
-                expectedId == device.deviceId
+            val stillCurrent = device != null && current != null &&
+                current.deviceName == device.deviceName && current.deviceId == device.deviceId &&
+                expectedName == device.deviceName && expectedId == device.deviceId
             if (granted && stillCurrent) {
                 if (firmwareFile != null) runFirmwareFlash(device!!, firmwareFile)
                 else if (wasInspection) runFlashMapInspection(device!!)
