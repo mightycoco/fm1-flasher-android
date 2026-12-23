@@ -135,6 +135,31 @@ class MainActivity : ComponentActivity() {
     private var pendingExportFile: File? = null
     private val usbPermissionAction = "de.mightycoco.fm1flasher.USB_PERMISSION"
 
+    private val usbStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            @Suppress("DEPRECATION")
+            val device = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE) as? UsbDevice
+            }
+            if (device?.vendorId != DOWNLOAD_MODE_VENDOR_ID || device.productId != DOWNLOAD_MODE_PRODUCT_ID) return
+            when (intent.action) {
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    usbFlashDevice = null
+                    flashMapSnapshot = null
+                    restartAvailable = false
+                    flashMessage = "FM-1 disconnected."
+                }
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> lifecycleScope.launch {
+                    delay(350)
+                    refreshUsbFlashDevice()
+                    if (usbFlashDevice != null) requestFlashMapInspection()
+                }
+            }
+        }
+    }
+
     private val usbPermissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != usbPermissionAction) return
@@ -201,6 +226,12 @@ class MainActivity : ComponentActivity() {
         val usbFilter = IntentFilter(usbPermissionAction)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbPermissionReceiver, usbFilter, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(usbPermissionReceiver, usbFilter)
+        val usbStateFilter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbStateReceiver, usbStateFilter, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(usbStateReceiver, usbStateFilter)
         setContent {
             Fm1Theme {
                 Surface(
@@ -534,6 +565,7 @@ class MainActivity : ComponentActivity() {
             if (detected) {
                 disconnectMidi()
                 refreshUsbFlashDevice()
+                requestFlashMapInspection()
                 midiStatus = "Download Mode confirmed: WL82 UBOOT1.00 (USB 4C4A:8057). No flash operation was performed."
             } else {
                 midiStatus = "No download-mode USB device detected. The request was sent, but mode was not confirmed. No flash data was sent."
@@ -948,11 +980,17 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         refreshMidiDevices()
         refreshUsbFlashDevice()
+        val manager = getSystemService(USB_SERVICE) as? UsbManager
+        val device = usbFlashDevice
+        if (device != null && manager?.hasPermission(device) == true && flashMapSnapshot == null &&
+            !flashRunning && !flashPreparing && !backupRunning
+        ) requestFlashMapInspection()
     }
 
     override fun onDestroy() {
         disconnectMidi()
         runCatching { unregisterReceiver(usbPermissionReceiver) }
+        runCatching { unregisterReceiver(usbStateReceiver) }
         (getSystemService(MIDI_SERVICE) as? MidiManager)?.unregisterDeviceCallback(midiCallback)
         super.onDestroy()
     }
