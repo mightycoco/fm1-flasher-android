@@ -120,6 +120,7 @@ class MainActivity : ComponentActivity() {
     private var updatingFirmwareId by mutableStateOf<String?>(null)
     private var downloadMessage by mutableStateOf<String?>(null)
     private var localFiles by mutableStateOf<List<File>>(emptyList())
+    private var localFilesRevision by mutableStateOf(0)
     private var midiDevices by mutableStateOf<List<MidiDeviceInfo>>(emptyList())
     private var midiStatus by mutableStateOf("Connect the FM-1 by USB to identify it.")
     private var connectedDeviceId by mutableStateOf<Int?>(null)
@@ -440,6 +441,7 @@ class MainActivity : ComponentActivity() {
         val folder = File(filesDir, "firmware").apply { mkdirs() }
         localFiles = folder.listFiles()?.filter { it.isFile && it.extension.equals("fwsc", true) }
             ?.sortedByDescending { it.lastModified() }.orEmpty()
+        localFilesRevision++
     }
 
     private fun restoreLatestVerifiedBackup() {
@@ -507,7 +509,11 @@ class MainActivity : ComponentActivity() {
         downloadMessage = "Resolving the maker's GitHub release…"
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { catalogRepository.downloadPackage(entry, File(filesDir, "firmware")) }
+                runCatching {
+                    catalogRepository.downloadPackage(entry, File(filesDir, "firmware")).also {
+                        writeCatalogueProvenance(it, entry)
+                    }
+                }
             }
             downloadingFirmwareId = null
             result.onSuccess { file ->
@@ -544,7 +550,8 @@ class MainActivity : ComponentActivity() {
                             }
                             digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
                         }.equals(entry.sha256, ignoreCase = true)
-                    ) existing else catalogRepository.downloadPackage(entry, folder)
+                    ) existing.also { writeCatalogueProvenance(it, entry) }
+                    else catalogRepository.downloadPackage(entry, folder).also { writeCatalogueProvenance(it, entry) }
                 }
             }
             updatingFirmwareId = null
@@ -564,6 +571,7 @@ class MainActivity : ComponentActivity() {
                     val name = displayName(uri).replace(Regex("[^A-Za-z0-9._-]"), "_")
                     require(name.endsWith(".fwsc", true)) { "Please select an .fwsc firmware package." }
                     val destination = File(File(filesDir, "firmware").apply { mkdirs() }, name)
+                    catalogueProvenanceFile(destination).delete()
                     contentResolver.openInputStream(uri)?.use { input ->
                         destination.outputStream().buffered().use { output -> input.copyTo(output) }
                     } ?: error("Could not read the selected file.")
@@ -1179,13 +1187,26 @@ private fun LibraryScreen(
 ) {
     var deleteTarget by remember { mutableStateOf<File?>(null) }
     var verifiedCataloguePackages by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
-    LaunchedEffect(files, entries) {
-        verifiedCataloguePackages = withContext(Dispatchers.IO) {
-            entries.associate { entry ->
+    var outdatedCataloguePackages by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(files.map { Triple(it.absolutePath, it.length(), it.lastModified()) }, entries) {
+        val results = withContext(Dispatchers.IO) {
+            val verified = entries.associate { entry ->
                 val expected = files.firstOrNull { it.name.equals(expectedFirmwareFileName(entry), ignoreCase = true) }
                 entry.id to (expected?.let { verifyCataloguePackage(it, entry) } ?: false)
             }
+            val outdated = files.mapNotNull { file ->
+                val entry = entries.firstOrNull { candidate ->
+                    file.name.startsWith(firmwareIdPrefix(candidate.id), ignoreCase = true) ||
+                        file.name.startsWith(candidate.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) + "-", ignoreCase = true)
+                } ?: return@mapNotNull null
+                val version = firmwareVersionFromFile(file, entry) ?: return@mapNotNull null
+                val latest = catalogueVersion(entry)
+                if (isCatalogueDownload(file, entry) && compareFirmwareVersions(version, latest)?.let { it < 0 } == true) file.name else null
+            }.toSet()
+            verified to outdated
         }
+        verifiedCataloguePackages = results.first
+        outdatedCataloguePackages = results.second
     }
     val totalBytes = files.sumOf { it.length() }
     Column(Modifier.fillMaxSize()) {
@@ -1228,9 +1249,7 @@ private fun LibraryScreen(
                     val isOlderPackage = latestPackageVerified && packageVersion != null &&
                         catalogueVersion != null &&
                         compareFirmwareVersions(packageVersion, catalogueVersion)?.let { it < 0 } == true
-                    val catalogueUpdateAvailable = canUpdate && packageVersion != null &&
-                        catalogueVersion != null &&
-                        compareFirmwareVersions(packageVersion, catalogueVersion)?.let { it < 0 } == true
+                    val catalogueUpdateAvailable = file.name in outdatedCataloguePackages
                     var actionsExpanded by remember(file.name) { mutableStateOf(false) }
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1258,11 +1277,18 @@ private fun LibraryScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("${formatBytes(file.length())} · ${if (matched != null) "Downloaded package" else "Local file"}",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        "${formatBytes(file.length())} · ${if (matched != null) "Downloaded package" else "Local file"}",
+                                        modifier = Modifier.weight(1f, fill = false),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                     if (catalogueUpdateAvailable) {
                                         Text("Update available", color = MaterialTheme.colorScheme.tertiary,
-                                            style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                            style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -1335,6 +1361,39 @@ private fun LibraryScreen(
     }
 }
 
+private fun catalogueProvenanceFile(file: File): File = File(file.parentFile, file.name + ".catalogue.json")
+
+private fun writeCatalogueProvenance(file: File, entry: FirmwareEntry) {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    file.inputStream().buffered().use { input ->
+        val buffer = ByteArray(32 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+    val sha = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    val metadata = org.json.JSONObject().put("entryId", entry.id).put("sha256", sha)
+    catalogueProvenanceFile(file).writeText(metadata.toString())
+}
+
+private fun isCatalogueDownload(file: File, entry: FirmwareEntry): Boolean = runCatching {
+    val metadata = org.json.JSONObject(catalogueProvenanceFile(file).readText())
+    if (metadata.optString("entryId") != entry.id) return false
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    file.inputStream().buffered().use { input ->
+        val buffer = ByteArray(32 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+    val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    actual.equals(metadata.optString("sha256"), ignoreCase = true)
+}.getOrDefault(false)
+
 private fun verifyCataloguePackage(file: File, entry: FirmwareEntry): Boolean {
     if (!file.isFile || file.length() != entry.packageSize) return false
     val digest = java.security.MessageDigest.getInstance("SHA-256")
@@ -1359,23 +1418,33 @@ private fun catalogueVersion(entry: FirmwareEntry): String =
     }
 
 private fun firmwareVersionFromFile(file: File, entry: FirmwareEntry): String? {
-    val prefix = firmwareIdPrefix(entry.id)
-    if (!file.name.startsWith(prefix, ignoreCase = true)) return null
     val withoutExtension = file.name.removeSuffix(".fwsc")
-    val suffix = withoutExtension.takeLast(16)
-    if (!suffix.matches(Regex("[0-9a-fA-F]{16}"))) return null
-    val versionEnd = withoutExtension.length - 17
-    if (versionEnd <= prefix.length) return null
-    return withoutExtension.substring(prefix.length, versionEnd).takeIf(String::isNotBlank)
+    val currentPrefix = firmwareIdPrefix(entry.id)
+    if (withoutExtension.startsWith(currentPrefix, ignoreCase = true)) {
+        val suffix = withoutExtension.takeLast(16)
+        if (suffix.matches(Regex("[0-9a-fA-F]{16}"))) {
+            val versionEnd = withoutExtension.length - 17
+            if (versionEnd > currentPrefix.length) {
+                return withoutExtension.substring(currentPrefix.length, versionEnd).takeIf(String::isNotBlank)
+            }
+        }
+    }
+    val legacyPrefix = entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) + "-"
+    if (!withoutExtension.startsWith(legacyPrefix, ignoreCase = true)) return null
+    return withoutExtension.removePrefix(legacyPrefix).substringBeforeLast('-')
+        .takeIf { it.isNotBlank() && it.length <= 40 }
 }
 
 private fun compareFirmwareVersions(first: String, second: String): Int? {
     fun parse(value: String): Pair<List<java.math.BigInteger>, List<String>?>? {
-        val match = Regex("^[vV]?(\\d+(?:\\.\\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\\+.*)?$").matchEntire(value)
+        if (value.length > 128) return null
+        val match = Regex("^[vV]?(\\d+(?:\\.\\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\\+[^+]{0,32})?$").matchEntire(value)
             ?: return null
-        val numbers = match.groupValues[1].split('.').mapNotNull(String::toBigIntegerOrNull)
-        if (numbers.isEmpty()) return null
+        val numberParts = match.groupValues[1].split('.')
+        if (numberParts.isEmpty() || numberParts.size > 8 || numberParts.any { it.length > 18 }) return null
+        val numbers = numberParts.map { it.toBigIntegerOrNull() ?: return null }
         val prerelease = match.groupValues[2].takeIf(String::isNotBlank)?.split('.')
+        if (prerelease != null && (prerelease.size > 8 || prerelease.any { it.length > 32 })) return null
         return numbers to prerelease
     }
     val a = parse(first) ?: return null
