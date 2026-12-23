@@ -1311,7 +1311,8 @@ private fun LibraryScreen(
                         }
                         .maxByOrNull { firmwareIdPrefix(it.id).length }
                     val latestPackageVerified = matched?.let { verifiedCataloguePackages[it.id] == true } == true
-                    val canUpdate = matched?.canDownload == true && !latestPackageVerified
+                    val canUpdate = matched?.canDownload == true &&
+                        catalogueUpdateAvailable && !latestPackageVerified
                     val isFlashable = file.isFile && file.extension.equals("fwsc", ignoreCase = true) &&
                         file.length() in 1..64L * 1024L * 1024L
                     val packageVersion = matched?.let { firmwareVersionFromFile(file, it) }
