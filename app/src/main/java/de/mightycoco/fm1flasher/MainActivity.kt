@@ -248,6 +248,7 @@ class MainActivity : ComponentActivity() {
         pendingUsbDeviceName = savedInstanceState?.getString("pending_usb_device_name")
         pendingUsbDeviceId = if (savedInstanceState?.containsKey("pending_usb_device_id") == true)
             savedInstanceState.getInt("pending_usb_device_id") else null
+        usbPermissionPending = savedInstanceState?.getBoolean("usb_permission_pending") ?: false
         appDisconnectedDeviceName = savedInstanceState?.getString("app_disconnected_device")
         catalog = catalogRepository.loadCached()
         refreshLocalFiles()
@@ -1069,6 +1070,7 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean("pending_flash_backup", pendingFlashBackup)
         pendingUsbDeviceName?.let { outState.putString("pending_usb_device_name", it) }
         pendingUsbDeviceId?.let { outState.putInt("pending_usb_device_id", it) }
+        outState.putBoolean("usb_permission_pending", usbPermissionPending)
         appDisconnectedDeviceName?.let { outState.putString("app_disconnected_device", it) }
         super.onSaveInstanceState(outState)
     }
