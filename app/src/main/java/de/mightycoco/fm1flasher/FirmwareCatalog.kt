@@ -236,7 +236,7 @@ class FirmwareCatalogRepository(private val context: Context) {
                         maker = item.string("maker") ?: item.string("author") ?: "Unknown maker",
                         description = item.string("text") ?: item.string("description").orEmpty(),
                         version = item.string("version").orEmpty(),
-                        imageUrl = (item.string("card") ?: item.string("picture"))?.let(::absoluteHubUrl)?.takeIf { it.startsWith("https://") },
+                        imageUrl = (item.string("card") ?: item.string("picture") ?: item.string("image"))?.let(::absoluteHubUrl)?.takeIf { it.startsWith("https://") },
                         releaseUrl = item.string("release"),
                         chip = item.string("chip") ?: item.string("flash_chip"),
                         updateLoader = item.string("loader") ?: item.string("update_loader"),
@@ -244,7 +244,7 @@ class FirmwareCatalogRepository(private val context: Context) {
                         licence = item.string("lic") ?: item.string("licence") ?: item.string("license"),
                         identity = item.string("product") ?: item.string("identity"),
                         sha256 = item.string("sha256"),
-                        tags = item.opt("kind").let { kind ->
+                        tags = (item.opt("kinds") ?: item.opt("kind")).let { kind ->
                             when (kind) {
                                 is String -> listOf(kind)
                                 is JSONArray -> buildList { for (i in 0 until kind.length()) kind.optString(i).takeIf(String::isNotBlank)?.let(::add) }
