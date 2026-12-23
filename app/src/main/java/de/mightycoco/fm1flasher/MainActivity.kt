@@ -439,7 +439,11 @@ class MainActivity : ComponentActivity() {
                             showDownloadAction = !selectedFirmwareFromLibrary,
                             downloadMessage = downloadMessage,
                             onDownload = { downloadFirmware(firmware) },
-                            onUpdate = { updateLocalFirmware(firmware) },
+                            onUpdate = {
+                                updateLocalFirmware(firmware)
+                                selectedFirmware = null
+                                selectedFirmwareFromLibrary = false
+                            },
                             onDismiss = {
                                 selectedFirmware = null
                                 selectedFirmwareFromLibrary = false
@@ -2142,4 +2146,3 @@ private fun SettingsScreen(
         }
         Text("Catalogue data is displayed in a mobile layout; the catalogue itself is not modified.", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outline, style = MaterialTheme.typography.bodySmall)
     }
-}
