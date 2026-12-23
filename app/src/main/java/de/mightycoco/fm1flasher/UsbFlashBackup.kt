@@ -76,6 +76,52 @@ internal class UsbFlashBackup(
         }
     }
 
+    fun inspectFlashMap(): FlashMapSnapshot {
+        UsbMassStorageTransport.open(manager, device).use { usb ->
+            val hardware = prepareLoader(usb)
+            val flash = readVerifiedFlash(usb)
+            return FlashMapSnapshot(
+                chipName = "FM-1 flash",
+                capacityBytes = FLASH_SIZE.toLong(),
+                sectorSizeBytes = FirmwareFlashPlan.SECTOR_SIZE,
+                sectors = FirmwareFlashPlan.sectorMap(flash, hardware.chipKey)
+            )
+        }
+    }
+
+    /**
+     * Leaves ROM download mode using the upstream M-Flasher restart program.
+     * The program clears the download marker and requests a software reset.
+     */
+    fun restartDevice() {
+        UsbMassStorageTransport.open(manager, device).use { usb ->
+            prepareLoader(usb)
+            val identity = probe(usb, IDENTIFY)
+                ?: error("The active M-Flasher loader could not be identified; device was not restarted.")
+            check(identity.copyOfRange(0, 4).contentEquals("MFLR".toByteArray())) {
+                "Unexpected loader identity; device was not restarted."
+            }
+            val activeAddress = readBe32(identity, 8)
+            val target = if (activeAddress == SLOT_B) SLOT_A else SLOT_B
+            val program = byteArrayOf(
+                0xC4.toByte(), 0xFF.toByte(), 0x80.toByte(), 0xFD.toByte(),
+                0xC7.toByte(), 0x01, 0x41, 0x20, 0xC1.toByte(), 0x60,
+                0xC1.toByte(), 0x61, 0xC1.toByte(), 0x62, 0xC1.toByte(), 0x63,
+                0x20, 0x00, 0x60, 0xE0.toByte(), 0x80.toByte(), 0x4B, 0x41,
+                0x60, 0x42, 0x30, 0x21, 0x19, 0xC1.toByte(), 0x60, 0x20,
+                0x00, 0xF7.toByte(), 0x9F.toByte()
+            )
+            val encrypted = crcCipher(program, -1)
+            val writeArgs = be32(target) + be16(encrypted.size) +
+                byteArrayOf(0) + le16(crc16(encrypted))
+            usb.execute(cdb(WRITE_MEMORY, writeArgs), dataOut = encrypted)
+
+            // The reset is immediate; losing the JUMP response is expected.
+            val jumpArgs = be32(target) + be16(LOADER_ARG)
+            runCatching { usb.execute(cdb(JUMP, jumpArgs), dataInLength = 16) }
+        }
+    }
+
     fun flashFirmware(packageFile: File): FlashFirmwareResult {
         require(packageFile.isFile && packageFile.length() in 1..64L * 1024L * 1024L) {
             "Select a valid firmware package no larger than 64 MiB."
