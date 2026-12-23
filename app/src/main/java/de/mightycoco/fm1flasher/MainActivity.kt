@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
     private var selectedFirmware by mutableStateOf<FirmwareEntry?>(null)
     private var selectedFirmwareFromLibrary by mutableStateOf(false)
     private var recentlyUpdatedFirmware by mutableStateOf<FirmwareEntry?>(null)
+    private var recentlyUpdatedMessage by mutableStateOf<String?>(null)
     private var downloadingFirmwareId by mutableStateOf<String?>(null)
     private var updatingFirmwareId by mutableStateOf<String?>(null)
     private var downloadMessage by mutableStateOf<String?>(null)
@@ -296,7 +297,7 @@ class MainActivity : ComponentActivity() {
                             catalogMessage?.let { message ->
                                 snackbarHostState.showSnackbar(
                                     message = message,
-                                    actionLabel = if (recentlyUpdatedFirmware != null && message.startsWith("Updated ")) "Details" else null
+                                    actionLabel = if (message == recentlyUpdatedMessage) "Details" else null
                                 )
                             }
                         }
@@ -308,7 +309,7 @@ class MainActivity : ComponentActivity() {
                                     snackbarData = data,
                                     modifier = Modifier.clickable(
                                         enabled = recentlyUpdatedFirmware != null &&
-                                            data.visuals.message.startsWith("Updated ")
+                                            data.visuals.message == recentlyUpdatedMessage
                                     ) {
                                         recentlyUpdatedFirmware?.let { firmware ->
                                             selectedFirmware = firmware
@@ -595,10 +596,12 @@ class MainActivity : ComponentActivity() {
             result.onSuccess { file ->
                 refreshLocalFiles()
                 recentlyUpdatedFirmware = entry
-                catalogMessage = "Updated ${entry.displayName.ifBlank { entry.name }} · ${catalogueVersion(entry)}"
+                recentlyUpdatedMessage = "Updated ${entry.displayName.ifBlank { entry.name }} · ${catalogueVersion(entry)}"
+                catalogMessage = recentlyUpdatedMessage
             }.onFailure { error ->
                 refreshLocalFiles()
                 recentlyUpdatedFirmware = null
+                recentlyUpdatedMessage = null
                 catalogMessage = "Firmware update failed: ${error.message ?: "unknown error"}."
             }
         }
@@ -1489,7 +1492,6 @@ private fun verifyCataloguePackage(file: File, entry: FirmwareEntry): Boolean {
 }
 
 private fun localFirmwareNeedsUpdate(entry: FirmwareEntry, files: List<File>): Boolean {
-    if (!entry.canDownload) return false
     val latest = catalogueVersion(entry)
     return files.any { file ->
         if (!file.isFile || !file.extension.equals("fwsc", ignoreCase = true)) return@any false
