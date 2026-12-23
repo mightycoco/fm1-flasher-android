@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
     private var query by mutableStateOf("")
     private var selectedFirmware by mutableStateOf<FirmwareEntry?>(null)
     private var downloadingFirmwareId by mutableStateOf<String?>(null)
+    private var updatingFirmwareId by mutableStateOf<String?>(null)
     private var downloadMessage by mutableStateOf<String?>(null)
     private var localFiles by mutableStateOf<List<File>>(emptyList())
     private var midiDevices by mutableStateOf<List<MidiDeviceInfo>>(emptyList())
@@ -311,7 +312,10 @@ class MainActivity : ComponentActivity() {
                                     imageLoader = firmwareImageLoader,
                                     onBrowse = { selectedTab = AppTab.BROWSE },
                                     onImport = { importFirmware.launch(arrayOf("application/octet-stream", "*/*")) },
-                                    onDelete = { deleteLocalFirmware(it) }
+                                    onDelete = { deleteLocalFirmware(it) },
+                                    onUpdate = { updateLocalFirmware(it) },
+                                    updatingFirmwareId = updatingFirmwareId,
+                                    downloadingFirmwareId = downloadingFirmwareId
                                 )
                                 AppTab.BROWSE -> BrowseScreen(
                                     entries = catalog.filter {
@@ -499,6 +503,47 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun updateLocalFirmware(entry: FirmwareEntry) {
+        if (downloadingFirmwareId != null || updatingFirmwareId != null) return
+        if (!entry.canDownload) {
+            catalogMessage = "A verified maker release package is not available for this firmware."
+            return
+        }
+        val folder = File(filesDir, "firmware")
+        val prefix = entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) + "-"
+        val targetName = expectedFirmwareFileName(entry)
+        if (localFiles.any { it.name.equals(targetName, ignoreCase = true) }) {
+            catalogMessage = "The latest catalogue version is already in your Library."
+            return
+        }
+        updatingFirmwareId = entry.id
+        catalogMessage = "Downloading and verifying ${entry.name} ${entry.version}…"
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val downloaded = catalogRepository.downloadPackage(entry, folder)
+                    // Do not remove the previous version until the replacement has been
+                    // downloaded, size-checked and SHA-256 verified by the repository.
+                    folder.listFiles()?.filter {
+                        it.isFile && it.extension.equals("fwsc", true) &&
+                            it.name.startsWith(prefix, ignoreCase = true) &&
+                            !it.name.equals(downloaded.name, ignoreCase = true)
+                    }?.forEach { old ->
+                        check(old.delete()) { "New firmware verified, but could not remove old package ${old.name}." }
+                    }
+                    downloaded
+                }
+            }
+            updatingFirmwareId = null
+            result.onSuccess { file ->
+                refreshLocalFiles()
+                catalogMessage = "Updated to ${entry.version}. SHA-256 verified: ${file.name}"
+            }.onFailure { error ->
+                refreshLocalFiles()
+                catalogMessage = "Firmware update failed: ${error.message ?: "unknown error"}."
+            }
+        }
+    }
     private fun importLocalFirmware(uri: Uri) {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -1112,7 +1157,10 @@ private fun LibraryScreen(
     imageLoader: ImageLoader,
     onBrowse: () -> Unit,
     onImport: () -> Unit,
-    onDelete: (File) -> Unit
+    onDelete: (File) -> Unit,
+    onUpdate: (FirmwareEntry) -> Unit,
+    updatingFirmwareId: String?,
+    downloadingFirmwareId: String?
 ) {
     var deleteTarget by remember { mutableStateOf<File?>(null) }
     val totalBytes = files.sumOf { it.length() }
@@ -1176,7 +1224,21 @@ private fun LibraryScreen(
                                         style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                                 }
                             }
-                            TextButton(onClick = { deleteTarget = file }) { Text("Delete") }
+                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                TextButton(onClick = { deleteTarget = file }) { Text("Delete") }
+                                if (matched != null && matched.canDownload &&
+                                    !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) &&
+                                    files.none { it.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) }
+                                ) {
+                                    TextButton(
+                                        onClick = { onUpdate(matched) },
+                                        enabled = updatingFirmwareId != matched.id && downloadingFirmwareId == null
+                                    ) {
+                                        if (updatingFirmwareId == matched.id) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        else Text("Update")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
