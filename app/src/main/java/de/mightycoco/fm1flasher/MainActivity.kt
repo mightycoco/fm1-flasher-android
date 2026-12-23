@@ -2109,3 +2109,36 @@ private fun SettingsScreen(
         if (appUpdateBusy) LinearLoading()
         if (appUpdateMessage != null) {
             Text(
+                appUpdateMessage,
+                Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        Text("Firmware files are stored in the app's private storage.", Modifier.padding(horizontal = 20.dp))
+        Text(
+            if (lastUpdated == 0L) "Catalogue has not been downloaded yet."
+            else "Last successful update: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastUpdated))}",
+            Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            "Automatic update when the app opens if the local catalogue is at least 24 hours old. The cached catalogue remains available offline.",
+            Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+        )
+        Button(
+            onClick = onForceRefresh,
+            enabled = !loading,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+        ) { Text(if (loading) "Updating catalogue…" else "Force reload online catalogue") }
+        if (loading) LinearLoading()
+        if (message != null) {
+            Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        Text("Catalogue data is attributed to The Firmware Hub under CC BY 4.0. Firmware artwork and descriptions remain the property of their makers.", Modifier.padding(horizontal = 20.dp))
+        TextButton(onClick = onOpenHub) {
+            Text("The Firmware Hub · thefirmwarehub.com ↗", color = MaterialTheme.colorScheme.primary)
+        }
+        Text("Catalogue data is displayed in a mobile layout; the catalogue itself is not modified.", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outline, style = MaterialTheme.typography.bodySmall)
+    }
+}
