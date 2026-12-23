@@ -158,8 +158,10 @@ class MainActivity : ComponentActivity() {
                         usbFlashDevice = null
                         flashMapSnapshot = null
                         restartAvailable = false
-                        appDisconnectedDeviceName = null
                         flashMessage = "FM-1 disconnected."
+                    }
+                    if (appDisconnectedDeviceName == device.deviceName) {
+                        appDisconnectedDeviceName = null
                     }
                     lifecycleScope.launch {
                         delay(150)
