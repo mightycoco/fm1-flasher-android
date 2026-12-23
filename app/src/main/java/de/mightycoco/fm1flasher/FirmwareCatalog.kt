@@ -27,7 +27,12 @@ data class FirmwareEntry(
     val repository: String?,
     val tag: String?,
     val assetPattern: String?,
-    val packageSize: Long?
+    val packageSize: Long?,
+    val displayName: String = "",
+    val videoUrl: String? = null,
+    val playUrl: String? = null,
+    val editorUrl: String? = null,
+    val cheatUrl: String? = null
 ) {
     val canDownload: Boolean
         get() = !repository.isNullOrBlank() &&
@@ -249,7 +254,12 @@ class FirmwareCatalogRepository(private val context: Context) {
                         repository = item.string("repo"),
                         tag = item.string("tag"),
                         assetPattern = item.string("assetPkg"),
-                        packageSize = item.opt("size").let { if (it is Number) it.toLong() else null }
+                        packageSize = item.opt("size").let { if (it is Number) it.toLong() else null },
+                        displayName = item.string("displayname").orEmpty(),
+                        videoUrl = item.string("video")?.let(::absoluteHubUrl)?.takeIf { it.startsWith("https://") },
+                        playUrl = item.string("play")?.let(::absoluteHubUrl)?.takeIf { it.startsWith("https://") },
+                        editorUrl = item.string("editor")?.let(::absoluteHubUrl)?.takeIf { it.startsWith("https://") },
+                        cheatUrl = item.string("cheat")?.let(::absoluteHubUrl)?.takeIf { it.startsWith("https://") }
                     )
                 )
             }
