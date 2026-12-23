@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material3.AlertDialog
@@ -52,6 +53,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -316,7 +318,6 @@ class MainActivity : ComponentActivity() {
                                     onUpdate = { updateLocalFirmware(it) },
                                     updatingFirmwareId = updatingFirmwareId,
                                     downloadingFirmwareId = downloadingFirmwareId,
-                                    catalogMessage = catalogMessage,
                                     onRollback = { file ->
                                         selectedTab = AppTab.DEVICE
                                         requestFirmwareFlash(file)
@@ -1162,7 +1163,6 @@ private fun LibraryScreen(
     onUpdate: (FirmwareEntry) -> Unit,
     updatingFirmwareId: String?,
     downloadingFirmwareId: String?,
-    catalogMessage: String?,
     onRollback: (File) -> Unit
 ) {
     var deleteTarget by remember { mutableStateOf<File?>(null) }
@@ -1176,10 +1176,6 @@ private fun LibraryScreen(
         Row(Modifier.fillMaxWidth().padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = onBrowse, modifier = Modifier.weight(1f)) { Text("Browse firmware") }
             OutlinedButton(onClick = onImport) { Text("Import .fwsc") }
-        }
-        catalogMessage?.let {
-            Text(it, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         if (files.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
@@ -1202,6 +1198,14 @@ private fun LibraryScreen(
                                 )
                         }
                         .maxByOrNull { firmwareIdPrefix(it.id).length }
+                    val latestPackageName = matched?.let(::expectedFirmwareFileName)
+                    val latestPackagePresent = latestPackageName != null &&
+                        files.any { it.name.equals(latestPackageName, ignoreCase = true) }
+                    val canUpdate = matched?.canDownload == true && !latestPackagePresent
+                    val isFlashable = file.isFile && file.extension.equals("fwsc", ignoreCase = true) && file.length() > 0L
+                    val isOlderPackage = matched != null && latestPackagePresent &&
+                        !file.name.equals(latestPackageName, ignoreCase = true)
+                    var actionsExpanded by remember(file.name) { mutableStateOf(false) }
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (matched?.imageUrl != null) {
@@ -1229,35 +1233,48 @@ private fun LibraryScreen(
                                 )
                                 Text("${formatBytes(file.length())} · ${if (matched != null) "Downloaded package" else "Local file"}",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                                if (matched != null && !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) ||
-                                    matched == null
-                                ) {
-                                    Text("Previous or imported package · kept for rollback",
-                                        color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelSmall)
-                                }
-                                if (matched != null &&
-                                    !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) &&
-                                    files.none { it.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) }
-                                ) {
-                                    Text("↑ Catalogue version available", color = MaterialTheme.colorScheme.tertiary,
-                                        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                }
                             }
-                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                TextButton(onClick = { deleteTarget = file }) { Text("Delete") }
-                                if (matched != null && matched.canDownload) {
-                                    TextButton(
-                                        onClick = { onUpdate(matched) },
-                                        enabled = updatingFirmwareId == null && downloadingFirmwareId == null
-                                    ) {
-                                        if (updatingFirmwareId == matched.id) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        else Text("Download catalogue version")
-                                    }
+                            Box {
+                                IconButton(onClick = { actionsExpanded = true }) {
+                                    Icon(Icons.Filled.MoreVert, contentDescription = "Firmware actions")
                                 }
-                                TextButton(
-                                    onClick = { onRollback(file) },
-                                    enabled = updatingFirmwareId == null && downloadingFirmwareId == null
-                                ) { Text("Flash this version") }
+                                DropdownMenu(
+                                    expanded = actionsExpanded,
+                                    onDismissRequest = { actionsExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Delete") },
+                                        onClick = {
+                                            actionsExpanded = false
+                                            deleteTarget = file
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Update") },
+                                        enabled = canUpdate && updatingFirmwareId == null && downloadingFirmwareId == null,
+                                        onClick = {
+                                            actionsExpanded = false
+                                            matched?.let(onUpdate)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Flash") },
+                                        enabled = isFlashable && updatingFirmwareId == null && downloadingFirmwareId == null,
+                                        onClick = {
+                                            actionsExpanded = false
+                                            onRollback(file)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Rollback") },
+                                        enabled = isOlderPackage && isFlashable &&
+                                            updatingFirmwareId == null && downloadingFirmwareId == null,
+                                        onClick = {
+                                            actionsExpanded = false
+                                            onRollback(file)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
