@@ -1320,7 +1320,8 @@ private fun LibraryScreen(
                     val isOlderPackage = latestPackageVerified && packageVersion != null &&
                         catalogueVersion != null &&
                         compareFirmwareVersions(packageVersion, catalogueVersion)?.let { it < 0 } == true
-                    val catalogueUpdateAvailable = file.name in outdatedCataloguePackages
+                    val catalogueUpdateAvailable =
+                        file.name in outdatedCataloguePackages && matched?.canDownload == true
                     var actionsExpanded by remember(file.name) { mutableStateOf(false) }
                     Card(
                         onClick = { matched?.let(onSelect) },
