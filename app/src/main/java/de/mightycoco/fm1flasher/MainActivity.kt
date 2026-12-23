@@ -1350,7 +1350,8 @@ private fun LibraryScreen(
                         .maxByOrNull { firmwareIdPrefix(it.id).length }
                     val latestPackageVerified = matched?.let { verifiedCataloguePackages[it.id] == true } == true
                     val catalogueUpdateAvailable =
-                        file.name in outdatedCataloguePackages && matched?.canDownload == true
+                        file.name in outdatedCataloguePackages && matched?.canDownload == true &&
+                            !latestPackageVerified
                     val canUpdate = matched?.canDownload == true &&
                         catalogueUpdateAvailable && !latestPackageVerified
                     val isFlashable = file.isFile && file.extension.equals("fwsc", ignoreCase = true) &&
@@ -1510,6 +1511,7 @@ private fun writeCatalogueProvenance(file: File, entry: FirmwareEntry) {
     val sha = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     val metadata = org.json.JSONObject().put("entryId", entry.id).put("sha256", sha)
     catalogueProvenanceFile(file).writeText(metadata.toString())
+    importedFirmwareMarkerFile(file).delete()
 }
 
 private fun isCatalogueDownload(file: File, entry: FirmwareEntry): Boolean = runCatching {
