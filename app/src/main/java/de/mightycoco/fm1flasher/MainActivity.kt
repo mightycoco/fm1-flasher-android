@@ -143,7 +143,9 @@ class MainActivity : ComponentActivity() {
             } else {
                 intent.getParcelableExtra(UsbManager.EXTRA_DEVICE) as? UsbDevice
             }
-            if (device?.vendorId != DOWNLOAD_MODE_VENDOR_ID || device.productId != DOWNLOAD_MODE_PRODUCT_ID) return
+            if (device == null || device.vendorId != DOWNLOAD_MODE_VENDOR_ID ||
+                device.productId != DOWNLOAD_MODE_PRODUCT_ID
+            ) return
             when (intent.action) {
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     usbFlashDevice = null
