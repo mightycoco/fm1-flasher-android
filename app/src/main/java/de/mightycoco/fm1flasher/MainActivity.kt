@@ -126,6 +126,8 @@ class MainActivity : ComponentActivity() {
     private var selectedFirmwareFromLibrary by mutableStateOf(false)
     private var recentlyUpdatedFirmware by mutableStateOf<FirmwareEntry?>(null)
     private var recentlyUpdatedMessage by mutableStateOf<String?>(null)
+    private var verifiedLatestPackageIds by mutableStateOf<Set<String>>(emptySet())
+    private var verificationGeneration = 0
     private var downloadingFirmwareId by mutableStateOf<String?>(null)
     private var updatingFirmwareId by mutableStateOf<String?>(null)
     private var downloadMessage by mutableStateOf<String?>(null)
@@ -293,12 +295,24 @@ class MainActivity : ComponentActivity() {
                 ) {
                     BackHandler(enabled = flashRunning || flashPreparing || usbPermissionPending) { }
                     val snackbarHostState = remember { SnackbarHostState() }
-                    LaunchedEffect(catalogMessage) {
-                        catalogMessage?.let { message ->
-                            snackbarHostState.showSnackbar(
-                                message = message,
-                                actionLabel = if (message == recentlyUpdatedMessage) "Details" else null
-                            )
+                    val openUpdatedFirmwareDetails = {
+                        recentlyUpdatedFirmware?.let { firmware ->
+                            selectedFirmware = firmware
+                            selectedFirmwareFromLibrary = true
+                            downloadMessage = null
+                            snackbarHostState.currentSnackbarData?.dismiss()
+                        }
+                    }
+                    LaunchedEffect(recentlyUpdatedMessage) {
+                        val message = recentlyUpdatedMessage ?: return@LaunchedEffect
+                        val result = snackbarHostState.showSnackbar(
+                            message = message,
+                            actionLabel = "Details",
+                            withDismissAction = true,
+                            duration = androidx.compose.material3.SnackbarDuration.Long
+                        )
+                        if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
+                            openUpdatedFirmwareDetails()
                         }
                     }
                     Scaffold(
@@ -309,14 +323,7 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.clickable(
                                         enabled = recentlyUpdatedFirmware != null &&
                                             data.visuals.message == recentlyUpdatedMessage
-                                    ) {
-                                        recentlyUpdatedFirmware?.let { firmware ->
-                                            selectedFirmware = firmware
-                                            selectedFirmwareFromLibrary = true
-                                            downloadMessage = null
-                                            snackbarHostState.currentSnackbarData?.dismiss()
-                                        }
-                                    }
+                                    ) { openUpdatedFirmwareDetails() }
                                 )
                             }
                         },
@@ -377,6 +384,7 @@ class MainActivity : ComponentActivity() {
                                             .any { value -> value.contains(query, ignoreCase = true) }
                                     },
                                     localFiles = localFiles,
+                                    verifiedLatestPackageIds = verifiedLatestPackageIds,
                                     query = query,
                                     onQueryChange = { query = it },
                                     loading = catalogLoading,
@@ -438,7 +446,7 @@ class MainActivity : ComponentActivity() {
                             imageLoader = firmwareImageLoader,
                             downloading = downloadingFirmwareId == firmware.id,
                             updating = updatingFirmwareId == firmware.id,
-                            alreadyDownloaded = isFirmwareDownloaded(firmware),
+                            alreadyDownloaded = firmware.id in verifiedLatestPackageIds,
                             updateAvailable = localFirmwareNeedsUpdate(firmware, localFiles),
                             showDownloadAction = !selectedFirmwareFromLibrary,
                             downloadMessage = downloadMessage,
@@ -476,6 +484,7 @@ class MainActivity : ComponentActivity() {
             catalogLoading = false
             result.onSuccess {
                 catalog = it
+                refreshVerifiedLatestPackages()
                 catalogMessage = "Updated catalogue · ${it.size} firmwares"
             }.onFailure {
                 catalogMessage = "Could not update catalogue: ${it.message ?: "network error"}"
@@ -489,6 +498,24 @@ class MainActivity : ComponentActivity() {
         localFiles = folder.listFiles()?.filter { it.isFile && it.extension.equals("fwsc", true) }
             ?.sortedByDescending { it.lastModified() }.orEmpty()
         localFilesRevision++
+        refreshVerifiedLatestPackages()
+    }
+
+    private fun refreshVerifiedLatestPackages() {
+        val generation = ++verificationGeneration
+        val entries = catalog
+        val files = localFiles
+        lifecycleScope.launch {
+            val verified = withContext(Dispatchers.IO) {
+                entries.filter { entry ->
+                    val expected = files.firstOrNull {
+                        it.name.equals(expectedFirmwareFileName(entry), ignoreCase = true)
+                    }
+                    expected?.let { verifyCataloguePackage(it, entry) } == true
+                }.mapTo(mutableSetOf()) { it.id }
+            }
+            if (generation == verificationGeneration) verifiedLatestPackageIds = verified
+        }
     }
 
     private fun restoreLatestVerifiedBackup() {
@@ -529,7 +556,14 @@ class MainActivity : ComponentActivity() {
 
     private fun deleteLocalFirmware(file: File) {
         lifecycleScope.launch {
-            val deleted = withContext(Dispatchers.IO) { file.isFile && file.delete() }
+            val deleted = withContext(Dispatchers.IO) {
+                val removed = file.isFile && file.delete()
+                if (removed) {
+                    catalogueProvenanceFile(file).delete()
+                    importedFirmwareMarkerFile(file).delete()
+                }
+                removed
+            }
             if (deleted) refreshLocalFiles()
             else catalogMessage = "Could not delete ${file.name}."
         }
@@ -538,16 +572,8 @@ class MainActivity : ComponentActivity() {
     private fun expectedFirmwareFile(entry: FirmwareEntry): File =
         File(File(filesDir, "firmware"), expectedFirmwareFileName(entry))
 
-    private fun isFirmwareDownloaded(entry: FirmwareEntry): Boolean =
-        expectedFirmwareFile(entry).let { it.isFile && it.length() > 0L }
-
     private fun downloadFirmware(entry: FirmwareEntry) {
         if (downloadingFirmwareId != null || updatingFirmwareId != null) return
-        if (isFirmwareDownloaded(entry)) {
-            downloadMessage = "This firmware version is already in your Library."
-            selectedFirmware = null
-            return
-        }
         if (!entry.canDownload) {
             downloadMessage = "A verified maker release package is not available for this entry."
             return
@@ -555,6 +581,16 @@ class MainActivity : ComponentActivity() {
         downloadingFirmwareId = entry.id
         downloadMessage = "Resolving the maker's GitHub release…"
         lifecycleScope.launch {
+            val existingIsVerified = withContext(Dispatchers.IO) {
+                verifyCataloguePackage(expectedFirmwareFile(entry), entry)
+            }
+            if (existingIsVerified) {
+                verifiedLatestPackageIds = verifiedLatestPackageIds + entry.id
+                downloadingFirmwareId = null
+                downloadMessage = "This firmware version is already in your Library."
+                selectedFirmware = null
+                return@launch
+            }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     catalogRepository.downloadPackage(entry, File(filesDir, "firmware")).also {
@@ -626,6 +662,7 @@ class MainActivity : ComponentActivity() {
                     contentResolver.openInputStream(uri)?.use { input ->
                         destination.outputStream().buffered().use { output -> input.copyTo(output) }
                     } ?: error("Could not read the selected file.")
+                    importedFirmwareMarkerFile(destination).writeText("imported")
                     destination
                 }
             }
@@ -1254,6 +1291,7 @@ private fun LibraryScreen(
                 entry.id to (expected?.let { verifyCataloguePackage(it, entry) } ?: false)
             }
             val outdated = files.mapNotNull { file ->
+                if (importedFirmwareMarkerFile(file).exists()) return@mapNotNull null
                 val entry = entries.firstOrNull { candidate ->
                     file.name.startsWith(firmwareIdPrefix(candidate.id), ignoreCase = true) ||
                         file.name.startsWith(candidate.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) + "-", ignoreCase = true)
@@ -1457,6 +1495,8 @@ private fun LibraryScreen(
 
 private fun catalogueProvenanceFile(file: File): File = File(file.parentFile, file.name + ".catalogue.json")
 
+private fun importedFirmwareMarkerFile(file: File): File = File(file.parentFile, file.name + ".imported")
+
 private fun writeCatalogueProvenance(file: File, entry: FirmwareEntry) {
     val digest = java.security.MessageDigest.getInstance("SHA-256")
     file.inputStream().buffered().use { input ->
@@ -1473,6 +1513,7 @@ private fun writeCatalogueProvenance(file: File, entry: FirmwareEntry) {
 }
 
 private fun isCatalogueDownload(file: File, entry: FirmwareEntry): Boolean = runCatching {
+    if (importedFirmwareMarkerFile(file).exists()) return false
     val metadata = org.json.JSONObject(catalogueProvenanceFile(file).readText())
     if (metadata.optString("entryId") != entry.id) return false
     val digest = java.security.MessageDigest.getInstance("SHA-256")
@@ -1489,6 +1530,7 @@ private fun isCatalogueDownload(file: File, entry: FirmwareEntry): Boolean = run
 }.getOrDefault(false)
 
 private fun isCatalogueManagedFilename(file: File, entry: FirmwareEntry): Boolean {
+    if (importedFirmwareMarkerFile(file).exists()) return false
     if (!file.isFile || !file.extension.equals("fwsc", ignoreCase = true) ||
         file.length() !in 1..64L * 1024L * 1024L
     ) return false
@@ -1528,6 +1570,7 @@ private fun verifyCataloguePackage(file: File, entry: FirmwareEntry): Boolean {
 private fun localFirmwareNeedsUpdate(entry: FirmwareEntry, files: List<File>): Boolean {
     val latest = catalogueVersion(entry)
     return files.any { file ->
+        if (importedFirmwareMarkerFile(file).exists()) return@any false
         if (!file.isFile || !file.extension.equals("fwsc", ignoreCase = true)) return@any false
         val hasProvenance = catalogueProvenanceFile(file).exists()
         val recognized = if (hasProvenance) isCatalogueDownload(file, entry)
@@ -1625,6 +1668,7 @@ private fun StatTile(value: String, label: String, modifier: Modifier = Modifier
 private fun BrowseScreen(
     entries: List<FirmwareEntry>,
     localFiles: List<File>,
+    verifiedLatestPackageIds: Set<String>,
     query: String,
     onQueryChange: (String) -> Unit,
     loading: Boolean,
@@ -1652,15 +1696,14 @@ private fun BrowseScreen(
             TextButton(onClick = onRefresh, enabled = !loading && canRefresh) { Text(if (loading) "Updating…" else "Refresh") }
         }
         if (loading) LinearLoading()
-        if (message != null) Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        if (message != null && message != recentlyUpdatedMessage) Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         LazyColumn(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             items(entries, key = { it.id }) { firmware ->
-                val expectedName = expectedFirmwareFileName(firmware)
-                val downloaded = localFiles.any { it.name.equals(expectedName, ignoreCase = true) && it.length() > 0L }
-                val updateAvailable = localFirmwareNeedsUpdate(firmware, localFiles)
+                val downloaded = firmware.id in verifiedLatestPackageIds
+                val updateAvailable = !downloaded && localFirmwareNeedsUpdate(firmware, localFiles)
                 FirmwareCard(
                     firmware, imageLoader,
                     downloadState = when {
