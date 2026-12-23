@@ -633,7 +633,8 @@ class MainActivity : ComponentActivity() {
     private fun isCurrentUsbDevice(device: UsbDevice): Boolean {
         val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return false
         val current = UsbMassStorageTransport.findDevice(manager)
-        return current?.deviceName == device.deviceName && current.deviceId == device.deviceId
+        return current != null && current.deviceName == device.deviceName &&
+            current.deviceId == device.deviceId
     }
 
     private fun disconnectFlashDevice() {
@@ -842,9 +843,6 @@ class MainActivity : ComponentActivity() {
         if (usbFlashDevice?.deviceName != device.deviceName ||
             usbFlashDevice?.deviceId != device.deviceId
         ) {
-            flashMapSnapshot = null
-        }
-        if (usbFlashDevice?.deviceName != device.deviceName || usbFlashDevice?.deviceId != device.deviceId) {
             restartAvailable = false
             flashMapSnapshot = null
         }
@@ -1057,7 +1055,6 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         refreshMidiDevices()
         refreshUsbFlashDevice()
-        val manager = getSystemService(USB_SERVICE) as? UsbManager
         val device = usbFlashDevice
         if (device != null && appDisconnectedDeviceName != device.deviceName &&
             flashMapSnapshot == null && !flashRunning && !flashPreparing && !backupRunning &&
