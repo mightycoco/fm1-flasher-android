@@ -20,6 +20,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +36,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -66,6 +68,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -1190,6 +1193,12 @@ private fun LibraryScreen(
     var deleteTarget by remember { mutableStateOf<File?>(null) }
     var verifiedCataloguePackages by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var outdatedCataloguePackages by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val libraryListState = rememberLazyListState()
+    val compactStats by remember {
+        derivedStateOf {
+            libraryListState.firstVisibleItemIndex > 0 || libraryListState.firstVisibleItemScrollOffset > 32
+        }
+    }
     LaunchedEffect(filesRevision, files.map { Triple(it.absolutePath, it.length(), it.lastModified()) }, entries) {
         val results = withContext(Dispatchers.IO) {
             val verified = entries.associate { entry ->
@@ -1215,8 +1224,8 @@ private fun LibraryScreen(
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("FM-1 Library", "Your firmware collection")
         Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            StatTile(files.size.toString(), "Local packages", Modifier.weight(1f))
-            StatTile(formatBytes(totalBytes), "Storage used", Modifier.weight(1f))
+            StatTile(files.size.toString(), "Local packages", Modifier.weight(1f), compactStats)
+            StatTile(formatBytes(totalBytes), "Storage used", Modifier.weight(1f), compactStats)
         }
         Row(Modifier.fillMaxWidth().padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = onBrowse, modifier = Modifier.weight(1f)) { Text("Browse firmware") }
@@ -1232,7 +1241,11 @@ private fun LibraryScreen(
                 }
             }
         } else {
-            LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(
+                state = libraryListState,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 items(files, key = { it.name }) { file ->
                     val matched = entries
                         .filter { entry ->
@@ -1495,11 +1508,11 @@ private fun formatBytes(bytes: Long): String = when {
 }
 
 @Composable
-private fun StatTile(value: String, label: String, modifier: Modifier = Modifier) {
-    Card(modifier, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-        Column(Modifier.padding(14.dp)) {
-            Text(value, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+private fun StatTile(value: String, label: String, modifier: Modifier = Modifier, compact: Boolean = false) {
+    Card(modifier.animateContentSize(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+        Column(Modifier.padding(if (compact) 8.dp else 14.dp)) {
+            Text(value, style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1)
         }
     }
 }
