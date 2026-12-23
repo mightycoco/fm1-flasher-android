@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Bold orange frame -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF7900"
+        android:strokeWidth="4.5"
+        android:pathData="M54,8 A46,46 0,1 0,54.01 8" />
+
+    <!-- FM-1 programmer body -->
+    <path
+        android:fillColor="#F2F1EC"
+        android:pathData="M19,27 L88,27 Q92,27 92,31 L92,63 Q92,67 88,67 L19,67 Q15,67 15,63 L15,31 Q15,27 19,27 Z" />
+
+    <!-- Display -->
+    <path
+        android:fillColor="#111318"
+        android:pathData="M21,33 L61,33 Q64,33 64,36 L64,57 Q64,60 61,60 L21,60 Q18,60 18,57 L18,36 Q18,33 21,33 Z" />
+    <path
+        android:fillColor="#20C8F2"
+        android:pathData="M23,38 L26,38 L26,41 L23,41 Z M28,38 L31,38 L31,41 L28,41 Z M33,38 L36,38 L36,41 L33,41 Z M38,38 L41,38 L41,41 L38,41 Z M43,38 L46,38 L46,41 L43,41 Z M48,38 L51,38 L51,41 L48,41 Z M53,38 L56,38 L56,41 L53,41 Z" />
+    <path
+        android:fillColor="#20C8F2"
+        android:pathData="M23,47 L59,47 L59,49 L23,49 Z" />
+
+    <!-- Four hardware buttons -->
+    <path android:fillColor="#111318" android:pathData="M70,34 L77,34 Q80,34 80,37 L80,41 Q80,44 77,44 L70,44 Q67,44 67,41 L67,37 Q67,34 70,34 Z" />
+    <path android:fillColor="#111318" android:pathData="M84,34 L88,34 Q91,34 91,37 L91,41 Q91,44 88,44 L84,44 Q81,44 81,41 L81,37 Q81,34 84,34 Z" />
+    <path android:fillColor="#111318" android:pathData="M70,48 L77,48 Q80,48 80,51 L80,55 Q80,58 77,58 L70,58 Q67,58 67,55 L67,51 Q67,48 70,48 Z" />
+    <path android:fillColor="#111318" android:pathData="M84,48 L88,48 Q91,48 91,51 L91,55 Q91,58 88,58 L84,58 Q81,58 81,55 L81,51 Q81,48 84,48 Z" />
+
+    <!-- Chip outline and pins -->
+    <path android:fillColor="#F2F1EC" android:pathData="M39,63 L69,63 Q73,63 73,67 L73,86 Q73,90 69,90 L39,90 Q35,90 35,86 L35,67 Q35,63 39,63 Z" />
+    <path android:fillColor="#111318" android:pathData="M41,66 L67,66 Q70,66 70,69 L70,84 Q70,87 67,87 L41,87 Q38,87 38,84 L38,69 Q38,66 41,66 Z" />
+    <path android:fillColor="#F2F1EC" android:pathData="M43,59 L46,59 L46,65 L43,65 Z M52,59 L55,59 L55,65 L52,65 Z M61,59 L64,59 L64,65 L61,65 Z M43,88 L46,88 L46,94 L43,94 Z M52,88 L55,88 L55,94 L52,94 Z M61,88 L64,88 L64,94 L61,94 Z M29,70 L37,70 L37,73 L29,73 Z M29,80 L37,80 L37,83 L29,83 Z M71,70 L79,70 L79,73 L71,73 Z M71,80 L79,80 L79,83 L71,83 Z" />
+
+    <!-- Lightning bolt -->
+    <path
+        android:fillColor="#FF7900"
+        android:pathData="M55,68 L46,78 L52,78 L49,85 L63,74 L56,74 L60,68 Z" />
+</vector>
