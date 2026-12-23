@@ -314,6 +314,7 @@ class MainActivity : ComponentActivity() {
                                         recentlyUpdatedFirmware?.let { firmware ->
                                             selectedFirmware = firmware
                                             selectedFirmwareFromLibrary = true
+                                            downloadMessage = null
                                             snackbarHostState.currentSnackbarData?.dismiss()
                                         }
                                     }
@@ -379,7 +380,7 @@ class MainActivity : ComponentActivity() {
                                     canRefresh = catalogRepository.shouldRefresh(),
                                     imageLoader = firmwareImageLoader,
                                     onRefresh = { refreshCatalog(force = false) },
-                                    onSelect = { selectedFirmware = it; selectedFirmwareFromLibrary = false }
+                                    onSelect = { selectedFirmware = it; selectedFirmwareFromLibrary = false; downloadMessage = null }
                                 )
                                 AppTab.DEVICE -> DeviceScreen(
                                     devices = midiDevices,
@@ -1819,7 +1820,7 @@ private fun FirmwareDetailsDialog(
                 when {
                     updateAvailable && !firmware.canDownload ->
                         Text("A newer catalogue version is listed, but no verified package is available.", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
-                    alreadyDownloaded && !updateAvailable ->
+                    alreadyDownloaded ->
                         Text("This version is already in your Library.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                     !firmware.canDownload ->
                         Text("No verified release package is available for this entry.", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
