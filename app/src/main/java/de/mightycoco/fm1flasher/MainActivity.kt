@@ -129,9 +129,54 @@ class MainActivity : ComponentActivity() {
     private var flashMessage by mutableStateOf<String?>(null)
     private var flashMapSnapshot by mutableStateOf<FlashMapSnapshot?>(null)
     private var pendingFirmwareFlash: File? = null
+    private var pendingFlashInspection by mutableStateOf(false)
+    private var pendingFlashBackup by mutableStateOf(false)
+    private var pendingUsbDeviceName: String? = null
+    private var pendingUsbDeviceId: Int? = null
+    private var appDisconnectedDeviceName: String? = null
+    private var restartAvailable by mutableStateOf(false)
     private var usbPermissionPending by mutableStateOf(false)
     private var pendingExportFile: File? = null
     private val usbPermissionAction = "de.mightycoco.fm1flasher.USB_PERMISSION"
+
+    private val usbStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            @Suppress("DEPRECATION")
+            val device = if (Build.VERSION.SDK_INT >= 33) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE) as? UsbDevice
+            }
+            if (device == null || device.vendorId != DOWNLOAD_MODE_VENDOR_ID ||
+                device.productId != DOWNLOAD_MODE_PRODUCT_ID
+            ) return
+            when (intent.action) {
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    if (usbFlashDevice?.deviceName == device.deviceName &&
+                        usbFlashDevice?.deviceId == device.deviceId
+                    ) {
+                        usbFlashDevice = null
+                        flashMapSnapshot = null
+                        restartAvailable = false
+                        flashMessage = "FM-1 disconnected."
+                    }
+                    if (appDisconnectedDeviceName == device.deviceName) {
+                        appDisconnectedDeviceName = null
+                    }
+                    lifecycleScope.launch {
+                        delay(150)
+                        refreshUsbFlashDevice()
+                    }
+                }
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> lifecycleScope.launch {
+                    delay(350)
+                    if (appDisconnectedDeviceName == device.deviceName) return@launch
+                    refreshUsbFlashDevice()
+                    if (usbFlashDevice != null) requestFlashMapInspection()
+                }
+            }
+        }
+    }
 
     private val usbPermissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -144,16 +189,32 @@ class MainActivity : ComponentActivity() {
             }
             val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
             val firmwareFile = pendingFirmwareFlash
+            val wasInspection = pendingFlashInspection
+            val wasBackup = pendingFlashBackup
+            val expectedName = pendingUsbDeviceName
+            val expectedId = pendingUsbDeviceId
             pendingFirmwareFlash = null
+            pendingFlashInspection = false
+            pendingFlashBackup = false
+            pendingUsbDeviceName = null
+            pendingUsbDeviceId = null
             usbPermissionPending = false
-            if (device != null && granted) {
-                if (firmwareFile != null) runFirmwareFlash(device, firmwareFile)
-                else runFlashBackup(device)
-            } else if (firmwareFile != null) {
-                firmwareFile.delete()
-                flashMessage = "USB permission was not granted; no firmware was written."
+            val current = (getSystemService(USB_SERVICE) as? UsbManager)
+                ?.let { UsbMassStorageTransport.findDevice(it) }
+            val stillCurrent = device != null && current != null &&
+                current.deviceName == device.deviceName && current.deviceId == device.deviceId &&
+                expectedName == device.deviceName && expectedId == device.deviceId
+            if (granted && stillCurrent) {
+                if (firmwareFile != null) runFirmwareFlash(device!!, firmwareFile)
+                else if (wasInspection) runFlashMapInspection(device!!)
+                else if (wasBackup) runFlashBackup(device!!)
             } else {
-                backupMessage = "USB permission was not granted."
+                firmwareFile?.delete()
+                if (wasInspection) flashMessage =
+                    "USB permission was not granted or the device changed; the memory map was not read."
+                else if (firmwareFile != null) flashMessage =
+                    "USB permission was not granted or the device changed; no firmware was written."
+                else if (wasBackup) backupMessage = "USB permission was not granted or the device changed."
             }
         }
     }
@@ -184,6 +245,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingFlashInspection = savedInstanceState?.getBoolean("pending_flash_inspection") ?: false
+        pendingFlashBackup = savedInstanceState?.getBoolean("pending_flash_backup") ?: false
+        pendingUsbDeviceName = savedInstanceState?.getString("pending_usb_device_name")
+        pendingUsbDeviceId = if (savedInstanceState?.containsKey("pending_usb_device_id") == true)
+            savedInstanceState.getInt("pending_usb_device_id") else null
+        usbPermissionPending = savedInstanceState?.getBoolean("usb_permission_pending") ?: false
+        appDisconnectedDeviceName = savedInstanceState?.getString("app_disconnected_device")
         catalog = catalogRepository.loadCached()
         refreshLocalFiles()
         restoreLatestVerifiedBackup()
@@ -193,6 +261,12 @@ class MainActivity : ComponentActivity() {
         val usbFilter = IntentFilter(usbPermissionAction)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbPermissionReceiver, usbFilter, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(usbPermissionReceiver, usbFilter)
+        val usbStateFilter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbStateReceiver, usbStateFilter, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(usbStateReceiver, usbStateFilter)
         setContent {
             Fm1Theme {
                 Surface(
@@ -266,10 +340,18 @@ class MainActivity : ComponentActivity() {
                                     flashMessage = flashMessage,
                                     flashMapSnapshot = flashMapSnapshot,
                                     usbPermissionPending = usbPermissionPending,
-                                    onScan = { flashMapSnapshot = null; refreshMidiDevices(); refreshUsbFlashDevice() },
+                                    onScan = {
+                                        flashMapSnapshot = null
+                                        refreshMidiDevices()
+                                        refreshUsbFlashDevice()
+                                        requestFlashMapInspection()
+                                    },
                                     onConnect = { flashMapSnapshot = null; connectToDevice(it) },
                                     onDisconnect = { flashMapSnapshot = null; disconnectMidi() },
+                                    onDisconnectFlash = { disconnectFlashDevice() },
                                     onRequestDownloadMode = { requestDownloadMode() },
+                                    restartAvailable = restartAvailable,
+                                    onRestartDevice = { restartFlashDevice() },
                                     onFlashFirmware = {
                                         flashMessage = null
                                         flashMapSnapshot = null
@@ -518,6 +600,7 @@ class MainActivity : ComponentActivity() {
             if (detected) {
                 disconnectMidi()
                 refreshUsbFlashDevice()
+                requestFlashMapInspection()
                 midiStatus = "Download Mode confirmed: WL82 UBOOT1.00 (USB 4C4A:8057). No flash operation was performed."
             } else {
                 midiStatus = "No download-mode USB device detected. The request was sent, but mode was not confirmed. No flash data was sent."
@@ -535,16 +618,150 @@ class MainActivity : ComponentActivity() {
     private fun refreshUsbFlashDevice() {
         val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
         val detected = UsbMassStorageTransport.findDevice(manager)
-        if (usbFlashDevice?.deviceName != detected?.deviceName ||
+            ?.takeUnless { it.deviceName == appDisconnectedDeviceName }
+        val changed = usbFlashDevice?.deviceName != detected?.deviceName ||
             usbFlashDevice?.deviceId != detected?.deviceId
-        ) {
+        if (changed) {
             flashMapSnapshot = null
+            restartAvailable = false
         }
         usbFlashDevice = detected
+        if (detected == null) {
+            flashMapSnapshot = null
+            restartAvailable = false
+        }
+    }
+
+    private fun isCurrentUsbDevice(device: UsbDevice): Boolean {
+        val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return false
+        val current = UsbMassStorageTransport.findDevice(manager)
+        return current != null && current.deviceName == device.deviceName &&
+            current.deviceId == device.deviceId
+    }
+
+    private fun disconnectFlashDevice() {
+        if (flashRunning || flashPreparing || backupRunning || usbPermissionPending) return
+        disconnectMidi()
+        appDisconnectedDeviceName = usbFlashDevice?.deviceName
+        usbFlashDevice = null
+        flashMapSnapshot = null
+        restartAvailable = false
+        flashMessage = null
+        midiStatus = "Disconnected in the app. Re-scan to reconnect."
+    }
+
+    private fun requestFlashMapInspection() {
+        if (flashRunning || flashPreparing || backupRunning || usbPermissionPending) return
+        appDisconnectedDeviceName = null
+        val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
+        val device = UsbMassStorageTransport.findDevice(manager)
+        if (device == null) {
+            usbFlashDevice = null
+            flashMapSnapshot = null
+            flashMessage = "No FM-1 in download mode detected."
+            return
+        }
+        usbFlashDevice = device
+        if (manager.hasPermission(device)) {
+            runFlashMapInspection(device)
+        } else {
+            pendingFlashInspection = true
+            pendingFlashBackup = false
+            pendingUsbDeviceName = device.deviceName
+            pendingUsbDeviceId = device.deviceId
+            usbPermissionPending = true
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val permissionIntent = PendingIntent.getBroadcast(
+                this, 2, Intent(usbPermissionAction).setPackage(packageName), flags
+            )
+            runCatching { manager.requestPermission(device, permissionIntent) }
+                .onFailure {
+                    pendingFlashInspection = false
+                    usbPermissionPending = false
+                    flashMessage = "Could not request USB permission: ${it.message ?: "unknown error"}."
+                }
+        }
+    }
+
+    private fun runFlashMapInspection(device: UsbDevice) {
+        if (flashRunning || flashPreparing || backupRunning || !isCurrentUsbDevice(device)) return
+        val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
+        flashPreparing = true
+        flashMessage = "Reading and verifying the FM-1 memory map…"
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    synchronized(USB_OPERATION_LOCK) {
+                        UsbFlashBackup(
+                            manager, device, File(filesDir, "backups"),
+                            onProgress = { progress -> runOnUiThread { flashMessage = progress } }
+                        ).inspectFlashMap()
+                    }
+                }
+            }
+            flashPreparing = false
+            if (!isCurrentUsbDevice(device)) return@launch
+            result.onSuccess {
+                flashMapSnapshot = it
+                flashMessage = "Memory map read and verified."
+            }.onFailure {
+                flashMapSnapshot = null
+                flashMessage = "Could not read memory map: ${it.message ?: "unknown error"}"
+            }
+        }
+    }
+
+    private fun restartFlashDevice() {
+        if (!restartAvailable || flashRunning || flashPreparing || usbPermissionPending) return
+        val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
+        val device = UsbMassStorageTransport.findDevice(manager) ?: run {
+            usbFlashDevice = null
+            flashMapSnapshot = null
+            restartAvailable = false
+            flashMessage = "The FM-1 is no longer in download mode. Re-scan to detect it."
+            return
+        }
+        if (!manager.hasPermission(device)) {
+            flashMessage = "USB permission is required again. Re-scan the device first."
+            return
+        }
+        flashRunning = true
+        flashMessage = "Restarting the FM-1…"
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    synchronized(USB_OPERATION_LOCK) {
+                        UsbFlashBackup(
+                            manager, device, File(filesDir, "backups"),
+                            onProgress = { progress -> runOnUiThread { flashMessage = progress } }
+                        ).restartDevice()
+                    }
+                }
+            }
+            flashRunning = false
+            result.onSuccess {
+                restartAvailable = false
+                usbFlashDevice = null
+                flashMapSnapshot = null
+                midiStatus = "Restart command sent. Waiting for the FM-1 to return in normal mode."
+                flashMessage = "Restart command sent. The FM-1 should now boot the installed firmware."
+                lifecycleScope.launch {
+                    repeat(10) {
+                        delay(1000)
+                        refreshMidiDevices()
+                        refreshUsbFlashDevice()
+                        if (connectedDeviceId != null) return@launch
+                    }
+                }
+            }.onFailure {
+                flashMessage = "Device restart failed: ${it.message ?: "unknown error"}. You can still restart it manually."
+            }
+        }
     }
 
     private fun requestFlashBackup() {
-        if (backupRunning || flashRunning || usbPermissionPending) return
+        if (backupRunning || flashRunning || flashPreparing || usbPermissionPending) return
         val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
         val device = UsbMassStorageTransport.findDevice(manager)
         if (device == null) {
@@ -557,6 +774,10 @@ class MainActivity : ComponentActivity() {
             runFlashBackup(device)
         } else {
             backupMessage = "Waiting for Android USB permission…"
+            pendingFlashBackup = true
+            pendingFlashInspection = false
+            pendingUsbDeviceName = device.deviceName
+            pendingUsbDeviceId = device.deviceId
             usbPermissionPending = true
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
@@ -568,7 +789,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun runFlashBackup(device: UsbDevice) {
-        if (backupRunning || flashRunning) return
+        if (backupRunning || flashRunning || flashPreparing || !isCurrentUsbDevice(device)) return
         val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
         backupRunning = true
         backupMessage = "Starting read-only flash backup…"
@@ -576,12 +797,14 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    UsbFlashBackup(
-                        manager,
-                        device,
-                        File(filesDir, "backups"),
-                        onProgress = { progress -> runOnUiThread { backupMessage = progress } }
-                    ).run()
+                    synchronized(USB_OPERATION_LOCK) {
+                        UsbFlashBackup(
+                            manager,
+                            device,
+                            File(filesDir, "backups"),
+                            onProgress = { progress -> runOnUiThread { backupMessage = progress } }
+                        ).run()
+                    }
                 }
             }
             backupRunning = false
@@ -622,9 +845,11 @@ class MainActivity : ComponentActivity() {
         if (usbFlashDevice?.deviceName != device.deviceName ||
             usbFlashDevice?.deviceId != device.deviceId
         ) {
+            restartAvailable = false
             flashMapSnapshot = null
         }
         usbFlashDevice = device
+        restartAvailable = false
         flashPreparing = true
         flashMessage = "Preparing selected firmware…"
         lifecycleScope.launch {
@@ -655,6 +880,10 @@ class MainActivity : ComponentActivity() {
                 runFirmwareFlash(device, stagedFile)
             } else {
                 pendingFirmwareFlash = stagedFile
+                pendingFlashInspection = false
+                pendingFlashBackup = false
+                pendingUsbDeviceName = device.deviceName
+                pendingUsbDeviceId = device.deviceId
                 flashMessage = "Waiting for Android USB permission…"
                 usbPermissionPending = true
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
@@ -674,7 +903,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun runFirmwareFlash(device: UsbDevice, file: File) {
-        if (backupRunning || flashRunning) {
+        if (backupRunning || flashRunning || flashPreparing || !isCurrentUsbDevice(device)) {
             file.delete()
             flashMessage = "Another USB backup or firmware operation is already in progress."
             return
@@ -689,22 +918,34 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    UsbFlashBackup(
-                        manager,
-                        device,
-                        File(filesDir, "backups"),
-                        onProgress = { progress -> runOnUiThread { flashMessage = progress } },
-                        onBackupSaved = { saved -> runOnUiThread { backupResult = saved } },
-                        onFlashMap = { snapshot -> runOnUiThread { flashMapSnapshot = snapshot } }
-                    ).flashFirmware(file)
+                    synchronized(USB_OPERATION_LOCK) {
+                        UsbFlashBackup(
+                            manager,
+                            device,
+                            File(filesDir, "backups"),
+                            onProgress = { progress -> runOnUiThread { flashMessage = progress } },
+                            onBackupSaved = { saved -> runOnUiThread { backupResult = saved } },
+                            onFlashMap = { snapshot ->
+                                runOnUiThread {
+                                    if (isCurrentUsbDevice(device)) flashMapSnapshot = snapshot
+                                }
+                            }
+                        ).flashFirmware(file)
+                    }
                 }
             }
             file.delete()
             flashRunning = false
+            if (!isCurrentUsbDevice(device)) {
+                restartAvailable = false
+                flashMapSnapshot = null
+                return@launch
+            }
             result.onSuccess {
                 backupResult = it.backup
+                restartAvailable = true
                 flashMessage = "Installed ${it.packageIdentity}; ${it.sectorsWritten} sectors verified. " +
-                    "Recovery backup: ${it.backup.dumpFile.name}. Restart the FM-1 to load the firmware."
+                    "Recovery backup: ${it.backup.dumpFile.name}."
                 refreshLocalFiles()
             }.onFailure {
                 flashMessage = "Firmware flash stopped: ${it.message ?: "unknown error"}. " +
@@ -812,11 +1053,39 @@ class MainActivity : ComponentActivity() {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
 
+    override fun onResume() {
+        super.onResume()
+        refreshMidiDevices()
+        refreshUsbFlashDevice()
+        val device = usbFlashDevice
+        if (device != null && appDisconnectedDeviceName != device.deviceName &&
+            flashMapSnapshot == null && !flashRunning && !flashPreparing && !backupRunning &&
+            !usbPermissionPending
+        ) requestFlashMapInspection()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("pending_flash_inspection", pendingFlashInspection)
+        outState.putBoolean("pending_flash_backup", pendingFlashBackup)
+        pendingUsbDeviceName?.let { outState.putString("pending_usb_device_name", it) }
+        pendingUsbDeviceId?.let { outState.putInt("pending_usb_device_id", it) }
+        outState.putBoolean("usb_permission_pending", usbPermissionPending)
+        appDisconnectedDeviceName?.let { outState.putString("app_disconnected_device", it) }
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onDestroy() {
         disconnectMidi()
         runCatching { unregisterReceiver(usbPermissionReceiver) }
+        runCatching { unregisterReceiver(usbStateReceiver) }
         (getSystemService(MIDI_SERVICE) as? MidiManager)?.unregisterDeviceCallback(midiCallback)
         super.onDestroy()
+    }
+
+    private companion object {
+        // USB bulk operations are blocking and can outlive a cancelled Activity coroutine.
+        // A process-wide lock prevents a recreated Activity from interleaving commands.
+        val USB_OPERATION_LOCK = Any()
     }
 }
 
@@ -1154,10 +1423,13 @@ private fun DeviceScreen(
     flashMessage: String?,
     flashMapSnapshot: FlashMapSnapshot?,
     usbPermissionPending: Boolean,
+    restartAvailable: Boolean,
     onScan: () -> Unit,
     onConnect: (MidiDeviceInfo) -> Unit,
     onDisconnect: () -> Unit,
+    onDisconnectFlash: () -> Unit,
     onRequestDownloadMode: () -> Unit,
+    onRestartDevice: () -> Unit,
     onFlashFirmware: (File) -> Unit
 ) {
     var deviceMenuExpanded by remember { mutableStateOf(false) }
@@ -1213,13 +1485,16 @@ private fun DeviceScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (flashDeviceAvailable) {
-                            if (connectedId != null) {
-                                OutlinedButton(
-                                    onClick = onDisconnect,
-                                    enabled = !flashRunning && !usbPermissionPending,
-                                    modifier = Modifier.weight(1f)
-                                ) { Text("Disconnect MIDI") }
-                            }
+                            OutlinedButton(
+                                onClick = onScan,
+                                enabled = !flashRunning && !usbPermissionPending,
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Rescan") }
+                            OutlinedButton(
+                                onClick = onDisconnectFlash,
+                                enabled = !flashRunning && !usbPermissionPending,
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Disconnect") }
                         } else if (connectedId != null) {
                             if (identifiedFmDevice) {
                                 Button(
@@ -1289,6 +1564,15 @@ private fun DeviceScreen(
         }
         if (flashMapSnapshot != null) {
             item { FlashMapPanel(flashMapSnapshot) }
+        }
+        if (restartAvailable) {
+            item {
+                Button(
+                    onClick = onRestartDevice,
+                    enabled = !flashRunning && !usbPermissionPending,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                ) { Text(if (flashRunning) "Restarting…" else "Restart FM-1") }
+            }
         }
         if (flashMessage != null && !usbPermissionPending && (!flashRunning || flashMapSnapshot == null)) {
             item {

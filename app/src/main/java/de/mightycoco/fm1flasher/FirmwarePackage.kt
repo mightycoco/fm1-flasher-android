@@ -269,6 +269,46 @@ internal data class FirmwareFlashPlan(
             return FirmwareFlashPlan(target, sectors, regions.map { (start, end) -> start until end })
         }
 
+        fun sectorMap(flash: ByteArray, chipKey: Int): List<FlashSector> {
+            require(flash.size == FLASH_SIZE) { "Connected flash is not the supported 1 MiB size." }
+            val regions = MutableList(FLASH_SIZE / SECTOR_SIZE) { FlashRegion.UNKNOWN }
+            fun mark(start: Int, end: Int, region: FlashRegion) {
+                val first = (start / SECTOR_SIZE).coerceIn(0, regions.size)
+                val last = ((end + SECTOR_SIZE - 1) / SECTOR_SIZE).coerceIn(0, regions.size)
+                for (sector in first until last) regions[sector] = region
+            }
+
+            mark(0, BOOT_AREA_SIZE, FlashRegion.BOOTLOADER)
+            mark(FACTORY_DATA_START, FLASH_SIZE, FlashRegion.RESERVED)
+            val entries = readAppEntries(flash, chipKey)
+            val firmwareFiles = entries.filter { it.attribute == 0x82 }.filter { entry ->
+                val start = BOOT_AREA_SIZE.toLong() + entry.address
+                val end = start + entry.length
+                entry.address >= 0 && entry.length > 0 && end >= start &&
+                    start >= BOOT_AREA_SIZE && end <= FACTORY_DATA_START.toLong()
+            }
+            if (firmwareFiles.isNotEmpty()) {
+                var firmwareEnd = BOOT_AREA_SIZE + firmwareFiles.maxOf { it.address + it.length }
+                entries.firstOrNull { it.name == "PRCT" && it.address == 0 &&
+                    it.length in 1..FACTORY_DATA_START }?.let {
+                    firmwareEnd = maxOf(firmwareEnd, it.length)
+                }
+                mark(BOOT_AREA_SIZE, firmwareEnd, FlashRegion.FIRMWARE)
+            }
+            entries.filter { it.attribute == 0x12 || it.attribute == 0x92 }.forEach { entry ->
+                val end = entry.address.toLong() + entry.length
+                if (entry.length > 0 && entry.address >= BOOT_AREA_SIZE &&
+                    end <= FACTORY_DATA_START.toLong() && end >= entry.address
+                ) {
+                    mark(entry.address, end.toInt(), FlashRegion.DATA)
+                }
+            }
+            // App-table metadata is untrusted: protected bootloader/factory labels always win.
+            mark(0, BOOT_AREA_SIZE, FlashRegion.BOOTLOADER)
+            mark(FACTORY_DATA_START, FLASH_SIZE, FlashRegion.RESERVED)
+            return regions.mapIndexed { index, region -> FlashSector(index, region) }
+        }
+
         private data class AppEntry(
             val dataCrc: Int,
             val address: Int,
