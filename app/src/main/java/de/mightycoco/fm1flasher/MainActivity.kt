@@ -1203,7 +1203,8 @@ private fun LibraryScreen(
                 } ?: return@mapNotNull null
                 val version = firmwareVersionFromFile(file, entry) ?: return@mapNotNull null
                 val latest = catalogueVersion(entry)
-                if (isCatalogueDownload(file, entry) && compareFirmwareVersions(version, latest)?.let { it < 0 } == true) file.name else null
+                if ((isCatalogueDownload(file, entry) || isCatalogueManagedFilename(file, entry)) &&
+                    compareFirmwareVersions(version, latest)?.let { it < 0 } == true) file.name else null
             }.toSet()
             verified to outdated
         }
@@ -1280,7 +1281,7 @@ private fun LibraryScreen(
                                 )
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
-                                        "${formatBytes(file.length())} · ${if (matched != null) "Downloaded package" else "Local file"}",
+                                        "${formatBytes(file.length())}",
                                         modifier = Modifier.weight(1f, fill = false),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         style = MaterialTheme.typography.bodySmall,
@@ -1395,6 +1396,16 @@ private fun isCatalogueDownload(file: File, entry: FirmwareEntry): Boolean = run
     val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     actual.equals(metadata.optString("sha256"), ignoreCase = true)
 }.getOrDefault(false)
+
+private fun isCatalogueManagedFilename(file: File, entry: FirmwareEntry): Boolean {
+    val name = file.name.removeSuffix(".fwsc")
+    val prefix = firmwareIdPrefix(entry.id)
+    if (!name.startsWith(prefix, ignoreCase = true)) return false
+    val suffix = name.substring(prefix.length)
+    val version = suffix.substringBeforeLast('-', "")
+    val versionHash = suffix.substringAfterLast('-', "")
+    return version.isNotBlank() && versionHash.matches(Regex("[0-9a-fA-F]{16}"))
+}
 
 private fun verifyCataloguePackage(file: File, entry: FirmwareEntry): Boolean {
     if (!file.isFile || file.length() != entry.packageSize) return false
