@@ -515,24 +515,30 @@ class MainActivity : ComponentActivity() {
             return
         }
         val folder = File(filesDir, "firmware")
-        val targetName = expectedFirmwareFileName(entry)
-        if (localFiles.any { it.name.equals(targetName, ignoreCase = true) }) {
-            catalogMessage = "The latest catalogue version is already in your Library."
-            return
-        }
         updatingFirmwareId = entry.id
         catalogMessage = "Downloading and verifying ${entry.name} ${entry.version}…"
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    // Previous versions remain available as rollback copies.
-                    catalogRepository.downloadPackage(entry, folder)
+                    val existing = File(folder, expectedFirmwareFileName(entry))
+                    if (existing.isFile && existing.length() == entry.packageSize &&
+                        existing.inputStream().use { input ->
+                            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                            val buffer = ByteArray(32 * 1024)
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                digest.update(buffer, 0, count)
+                            }
+                            digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                        }.equals(entry.sha256, ignoreCase = true)
+                    ) existing else catalogRepository.downloadPackage(entry, folder)
                 }
             }
             updatingFirmwareId = null
             result.onSuccess { file ->
                 refreshLocalFiles()
-                catalogMessage = "Updated to ${entry.version}. SHA-256 verified: ${file.name}"
+                catalogMessage = "Catalogue package verified and available: ${file.name}. Previous versions were kept for rollback."
             }.onFailure { error ->
                 refreshLocalFiles()
                 catalogMessage = "Firmware update failed: ${error.message ?: "unknown error"}."
@@ -1188,7 +1194,13 @@ private fun LibraryScreen(
             LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(files, key = { it.name }) { file ->
                     val matched = entries.firstOrNull { entry ->
-                        file.name.startsWith(entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_") + "-")
+                        file.name.startsWith(firmwareIdPrefix(entry.id), ignoreCase = true) ||
+                            (entries.count { other ->
+                                other.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) ==
+                                    entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+                            } == 1 && file.name.startsWith(
+                                entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) + "-", ignoreCase = true
+                            ))
                     }
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1217,8 +1229,10 @@ private fun LibraryScreen(
                                 )
                                 Text("${formatBytes(file.length())} · ${if (matched != null) "Downloaded package" else "Local file"}",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                                if (matched != null && !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true)) {
-                                    Text("Previous version · kept for rollback",
+                                if (matched != null && !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) ||
+                                    matched == null
+                                ) {
+                                    Text("Previous or imported package · kept for rollback",
                                         color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelSmall)
                                 }
                                 if (matched != null &&
@@ -1243,12 +1257,10 @@ private fun LibraryScreen(
                                         else Text("Update")
                                     }
                                 }
-                                if (matched != null && !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true)) {
-                                    TextButton(
-                                        onClick = { onRollback(file) },
-                                        enabled = updatingFirmwareId == null && downloadingFirmwareId == null
-                                    ) { Text("Flash this version") }
-                                }
+                                TextButton(
+                                    onClick = { onRollback(file) },
+                                    enabled = updatingFirmwareId == null && downloadingFirmwareId == null
+                                ) { Text("Flash this version") }
                             }
                         }
                     }
@@ -1358,8 +1370,16 @@ private fun LinearLoading() {
     CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp), color = MaterialTheme.colorScheme.primary, strokeWidth = 2.dp)
 }
 
+private fun firmwareIdPrefix(id: String): String {
+    val safeId = id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+    val idHash = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(id.toByteArray(Charsets.UTF_8))
+        .take(4).joinToString("") { "%02x".format(it) }
+    return "$safeId-$idHash-"
+}
+
 private fun expectedFirmwareFileName(firmware: FirmwareEntry): String {
-    val safeId = firmware.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+    val safeId = firmwareIdPrefix(firmware.id).removeSuffix("-")
     val rawVersion = firmware.version.ifBlank {
         firmware.tag ?: runCatching {
             val path = java.net.URL(requireNotNull(firmware.releaseUrl)).path
