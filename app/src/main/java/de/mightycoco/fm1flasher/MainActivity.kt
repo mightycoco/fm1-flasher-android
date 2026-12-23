@@ -128,6 +128,8 @@ class MainActivity : ComponentActivity() {
     private var recentlyUpdatedMessage by mutableStateOf<String?>(null)
     private var verifiedLatestPackageIds by mutableStateOf<Set<String>>(emptySet())
     private var verificationGeneration = 0
+    private val firmwareFileMutationLock = Any()
+    private var recentlyUpdatedEventId by mutableStateOf(0)
     private var downloadingFirmwareId by mutableStateOf<String?>(null)
     private var updatingFirmwareId by mutableStateOf<String?>(null)
     private var downloadMessage by mutableStateOf<String?>(null)
@@ -303,7 +305,7 @@ class MainActivity : ComponentActivity() {
                             snackbarHostState.currentSnackbarData?.dismiss()
                         }
                     }
-                    LaunchedEffect(recentlyUpdatedMessage) {
+                    LaunchedEffect(recentlyUpdatedEventId, recentlyUpdatedMessage) {
                         val message = recentlyUpdatedMessage ?: return@LaunchedEffect
                         val result = snackbarHostState.showSnackbar(
                             message = message,
@@ -503,13 +505,15 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshVerifiedLatestPackages() {
         val generation = ++verificationGeneration
+        verifiedLatestPackageIds = emptySet()
         val entries = catalog
         val files = localFiles
         lifecycleScope.launch {
             val verified = withContext(Dispatchers.IO) {
                 entries.filter { entry ->
                     val expected = files.firstOrNull {
-                        it.name.equals(expectedFirmwareFileName(entry), ignoreCase = true)
+                        it.name.equals(expectedFirmwareFileName(entry), ignoreCase = true) &&
+                            !importedFirmwareMarkerFile(it).exists()
                     }
                     expected?.let { verifyCataloguePackage(it, entry) } == true
                 }.mapTo(mutableSetOf()) { it.id }
@@ -582,19 +586,31 @@ class MainActivity : ComponentActivity() {
         downloadMessage = "Resolving the maker's GitHub release…"
         lifecycleScope.launch {
             val existingIsVerified = withContext(Dispatchers.IO) {
-                verifyCataloguePackage(expectedFirmwareFile(entry), entry)
+                synchronized(firmwareFileMutationLock) {
+                    verifyCataloguePackage(expectedFirmwareFile(entry), entry)
+                }
             }
             if (existingIsVerified) {
-                verifiedLatestPackageIds = verifiedLatestPackageIds + entry.id
+                val entryIsCurrent = catalog.firstOrNull { it.id == entry.id } == entry
+                if (entryIsCurrent) refreshVerifiedLatestPackages()
                 downloadingFirmwareId = null
-                downloadMessage = "This firmware version is already in your Library."
-                selectedFirmware = null
+                downloadMessage = if (entryIsCurrent) {
+                    "This firmware version is already in your Library."
+                } else {
+                    "The catalogue changed during verification. Refresh Browse before downloading."
+                }
+                if (entryIsCurrent) selectedFirmware = null
                 return@launch
             }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    catalogRepository.downloadPackage(entry, File(filesDir, "firmware")).also {
-                        writeCatalogueProvenance(it, entry)
+                    synchronized(firmwareFileMutationLock) {
+                        check(catalog.firstOrNull { it.id == entry.id } == entry) {
+                            "The catalogue entry changed. Refresh and try again."
+                        }
+                        catalogRepository.downloadPackage(entry, File(filesDir, "firmware")).also {
+                            writeCatalogueProvenance(it, entry)
+                        }
                     }
                 }
             }
@@ -621,20 +637,19 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val existing = File(folder, expectedFirmwareFileName(entry))
-                    if (existing.isFile && existing.length() == entry.packageSize &&
-                        existing.inputStream().use { input ->
-                            val digest = java.security.MessageDigest.getInstance("SHA-256")
-                            val buffer = ByteArray(32 * 1024)
-                            while (true) {
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                digest.update(buffer, 0, count)
+                    synchronized(firmwareFileMutationLock) {
+                        check(catalog.firstOrNull { it.id == entry.id } == entry) {
+                            "The catalogue entry changed. Refresh and try again."
+                        }
+                        val existing = File(folder, expectedFirmwareFileName(entry))
+                        if (verifyCataloguePackage(existing, entry)) {
+                            existing.also { writeCatalogueProvenance(it, entry) }
+                        } else {
+                            catalogRepository.downloadPackage(entry, folder).also {
+                                writeCatalogueProvenance(it, entry)
                             }
-                            digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                        }.equals(entry.sha256, ignoreCase = true)
-                    ) existing.also { writeCatalogueProvenance(it, entry) }
-                    else catalogRepository.downloadPackage(entry, folder).also { writeCatalogueProvenance(it, entry) }
+                        }
+                    }
                 }
             }
             updatingFirmwareId = null
@@ -642,6 +657,7 @@ class MainActivity : ComponentActivity() {
                 refreshLocalFiles()
                 recentlyUpdatedFirmware = entry
                 recentlyUpdatedMessage = "Updated ${entry.displayName.ifBlank { entry.name }} · ${catalogueVersion(entry)}"
+                recentlyUpdatedEventId++
                 catalogMessage = recentlyUpdatedMessage
             }.onFailure { error ->
                 refreshLocalFiles()
@@ -657,13 +673,31 @@ class MainActivity : ComponentActivity() {
                 runCatching {
                     val name = displayName(uri).replace(Regex("[^A-Za-z0-9._-]"), "_")
                     require(name.endsWith(".fwsc", true)) { "Please select an .fwsc firmware package." }
-                    val destination = File(File(filesDir, "firmware").apply { mkdirs() }, name)
-                    catalogueProvenanceFile(destination).delete()
-                    contentResolver.openInputStream(uri)?.use { input ->
-                        destination.outputStream().buffered().use { output -> input.copyTo(output) }
-                    } ?: error("Could not read the selected file.")
-                    importedFirmwareMarkerFile(destination).writeText("imported")
-                    destination
+                    val folder = File(filesDir, "firmware").apply { mkdirs() }
+                    val destination = File(folder, name)
+                    val temporaryPackage = File.createTempFile("import-", ".fwsc", folder)
+                    val temporaryMarker = File.createTempFile("import-", ".marker", folder)
+                    try {
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            temporaryPackage.outputStream().buffered().use { output -> input.copyTo(output) }
+                        } ?: error("Could not read the selected file.")
+                        temporaryMarker.writeText("imported")
+                        synchronized(firmwareFileMutationLock) {
+                            catalogueProvenanceFile(destination).delete()
+                            importedFirmwareMarkerFile(destination).delete()
+                            check(temporaryPackage.renameTo(destination)) {
+                                "Could not replace the existing firmware package."
+                            }
+                            if (!temporaryMarker.renameTo(importedFirmwareMarkerFile(destination))) {
+                                destination.delete()
+                                error("Could not mark the imported firmware package.")
+                            }
+                        }
+                        destination
+                    } finally {
+                        temporaryPackage.delete()
+                        temporaryMarker.delete()
+                    }
                 }
             }
             result.onSuccess {
@@ -1287,7 +1321,10 @@ private fun LibraryScreen(
     LaunchedEffect(filesRevision, files.map { Triple(it.absolutePath, it.length(), it.lastModified()) }, entries) {
         val results = withContext(Dispatchers.IO) {
             val verified = entries.associate { entry ->
-                val expected = files.firstOrNull { it.name.equals(expectedFirmwareFileName(entry), ignoreCase = true) }
+                val expected = files.firstOrNull {
+                    it.name.equals(expectedFirmwareFileName(entry), ignoreCase = true) &&
+                        !importedFirmwareMarkerFile(it).exists()
+                }
                 entry.id to (expected?.let { verifyCataloguePackage(it, entry) } ?: false)
             }
             val outdated = files.mapNotNull { file ->
@@ -1298,12 +1335,7 @@ private fun LibraryScreen(
                 } ?: return@mapNotNull null
                 val version = firmwareVersionFromFile(file, entry) ?: return@mapNotNull null
                 val latest = catalogueVersion(entry)
-                val hasProvenance = catalogueProvenanceFile(file).exists()
-                val isRecognizedCataloguePackage = if (hasProvenance) {
-                    isCatalogueDownload(file, entry)
-                } else {
-                    isCatalogueManagedFilename(file, entry)
-                }
+                val isRecognizedCataloguePackage = isCatalogueDownload(file, entry)
                 if (isRecognizedCataloguePackage &&
                     compareFirmwareVersions(version, latest)?.let { it < 0 } == true) file.name else null
             }.toSet()
@@ -1531,31 +1563,10 @@ private fun isCatalogueDownload(file: File, entry: FirmwareEntry): Boolean = run
     actual.equals(metadata.optString("sha256"), ignoreCase = true)
 }.getOrDefault(false)
 
-private fun isCatalogueManagedFilename(file: File, entry: FirmwareEntry): Boolean {
-    if (importedFirmwareMarkerFile(file).exists()) return false
-    if (!file.isFile || !file.extension.equals("fwsc", ignoreCase = true) ||
-        file.length() !in 1..64L * 1024L * 1024L
-    ) return false
-    val name = file.name.removeSuffix(".fwsc")
-    val currentPrefix = firmwareIdPrefix(entry.id)
-    val legacyPrefix = entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) + "-"
-    val prefix = when {
-        name.startsWith(currentPrefix, ignoreCase = true) -> currentPrefix
-        name.startsWith(legacyPrefix, ignoreCase = true) -> legacyPrefix
-        else -> return false
+private fun verifyCataloguePackage(file: File, entry: FirmwareEntry): Boolean = try {
+    if (importedFirmwareMarkerFile(file).exists() || !file.isFile || file.length() != entry.packageSize) {
+        return false
     }
-    val suffix = name.substring(prefix.length)
-    val version = suffix.substringBeforeLast('-', "")
-    val versionHash = suffix.substringAfterLast('-', "")
-    if (version.isBlank() || !versionHash.matches(Regex("[0-9a-fA-F]{16}"))) return false
-    val expectedVersionHash = java.security.MessageDigest.getInstance("SHA-256")
-        .digest(version.toByteArray(Charsets.UTF_8))
-        .take(8).joinToString("") { "%02x".format(it.toInt() and 0xff) }
-    return versionHash.equals(expectedVersionHash, ignoreCase = true)
-}
-
-private fun verifyCataloguePackage(file: File, entry: FirmwareEntry): Boolean {
-    if (!file.isFile || file.length() != entry.packageSize) return false
     val digest = java.security.MessageDigest.getInstance("SHA-256")
     file.inputStream().buffered().use { input ->
         val buffer = ByteArray(32 * 1024)
@@ -1565,8 +1576,11 @@ private fun verifyCataloguePackage(file: File, entry: FirmwareEntry): Boolean {
             digest.update(buffer, 0, count)
         }
     }
-    return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
         .equals(entry.sha256, ignoreCase = true)
+} catch (error: Exception) {
+    if (error is CancellationException) throw error
+    false
 }
 
 private fun localFirmwareNeedsUpdate(entry: FirmwareEntry, files: List<File>): Boolean {
@@ -1574,10 +1588,7 @@ private fun localFirmwareNeedsUpdate(entry: FirmwareEntry, files: List<File>): B
     return files.any { file ->
         if (importedFirmwareMarkerFile(file).exists()) return@any false
         if (!file.isFile || !file.extension.equals("fwsc", ignoreCase = true)) return@any false
-        val hasProvenance = catalogueProvenanceFile(file).exists()
-        val recognized = if (hasProvenance) isCatalogueDownload(file, entry)
-            else isCatalogueManagedFilename(file, entry)
-        if (!recognized) return@any false
+        if (!isCatalogueDownload(file, entry)) return@any false
         val localVersion = firmwareVersionFromFile(file, entry) ?: return@any false
         compareFirmwareVersions(localVersion, latest)?.let { it < 0 } == true
     }
