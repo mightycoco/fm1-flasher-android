@@ -1219,15 +1219,15 @@ private fun LibraryScreen(
                                 )
                         }
                         .maxByOrNull { firmwareIdPrefix(it.id).length }
-                    val latestPackageName = matched?.let(::expectedFirmwareFileName)
                     val latestPackageVerified = matched?.let { verifiedCataloguePackages[it.id] == true } == true
                     val canUpdate = matched?.canDownload == true && !latestPackageVerified
                     val isFlashable = file.isFile && file.extension.equals("fwsc", ignoreCase = true) &&
                         file.length() in 1..64L * 1024L * 1024L
                     val packageVersion = matched?.let { firmwareVersionFromFile(file, it) }
                     val catalogueVersion = matched?.let(::catalogueVersion)
-                    val isOlderPackage = packageVersion != null && catalogueVersion != null &&
-                        compareFirmwareVersions(packageVersion, catalogueVersion) < 0
+                    val isOlderPackage = latestPackageVerified && packageVersion != null &&
+                        catalogueVersion != null &&
+                        compareFirmwareVersions(packageVersion, catalogueVersion)?.let { it < 0 } == true
                     var actionsExpanded by remember(file.name) { mutableStateOf(false) }
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1257,14 +1257,14 @@ private fun LibraryScreen(
                                 Text("${formatBytes(file.length())} · ${if (matched != null) "Downloaded package" else "Local file"}",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                             }
-                            Box {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (updatingFirmwareId == matched?.id) {
-                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                } else {
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                }
+                                Box {
                                     IconButton(onClick = { actionsExpanded = true }) {
                                         Icon(Icons.Filled.MoreVert, contentDescription = "Firmware actions")
                                     }
-                                }
                                 DropdownMenu(
                                     expanded = actionsExpanded,
                                     onDismissRequest = { actionsExpanded = false }
@@ -1301,6 +1301,7 @@ private fun LibraryScreen(
                                             onRollback(file)
                                         }
                                     )
+                                }
                                 }
                             }
                         }
@@ -1359,22 +1360,37 @@ private fun firmwareVersionFromFile(file: File, entry: FirmwareEntry): String? {
     return withoutExtension.substring(prefix.length, versionEnd).takeIf(String::isNotBlank)
 }
 
-private fun compareFirmwareVersions(first: String, second: String): Int {
-    val tokensA = Regex("[0-9]+|[A-Za-z]+").findAll(first).map { it.value }.toList()
-    val tokensB = Regex("[0-9]+|[A-Za-z]+").findAll(second).map { it.value }.toList()
-    for (index in 0 until maxOf(tokensA.size, tokensB.size)) {
-        val a = tokensA.getOrNull(index) ?: return -1
-        val b = tokensB.getOrNull(index) ?: return 1
-        val numericA = a.toBigIntegerOrNull()
-        val numericB = b.toBigIntegerOrNull()
-        val comparison = if (numericA != null && numericB != null) {
-            numericA.compareTo(numericB)
-        } else if (numericA != null) {
-            1
-        } else if (numericB != null) {
-            -1
-        } else {
-            a.compareTo(b, ignoreCase = true)
+private fun compareFirmwareVersions(first: String, second: String): Int? {
+    fun parse(value: String): Pair<List<java.math.BigInteger>, List<String>?>? {
+        val match = Regex("^[vV]?(\\d+(?:\\.\\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\\+.*)?$").matchEntire(value)
+            ?: return null
+        val numbers = match.groupValues[1].split('.').mapNotNull(String::toBigIntegerOrNull)
+        if (numbers.isEmpty()) return null
+        val prerelease = match.groupValues[2].takeIf(String::isNotBlank)?.split('.')
+        return numbers to prerelease
+    }
+    val a = parse(first) ?: return null
+    val b = parse(second) ?: return null
+    for (index in 0 until maxOf(a.first.size, b.first.size)) {
+        val comparison = (a.first.getOrNull(index) ?: java.math.BigInteger.ZERO)
+            .compareTo(b.first.getOrNull(index) ?: java.math.BigInteger.ZERO)
+        if (comparison != 0) return comparison
+    }
+    val preA = a.second
+    val preB = b.second
+    if (preA == null && preB == null) return 0
+    if (preA == null) return 1
+    if (preB == null) return -1
+    for (index in 0 until maxOf(preA.size, preB.size)) {
+        val left = preA.getOrNull(index) ?: return -1
+        val right = preB.getOrNull(index) ?: return 1
+        val leftNumber = left.toBigIntegerOrNull()
+        val rightNumber = right.toBigIntegerOrNull()
+        val comparison = when {
+            leftNumber != null && rightNumber != null -> leftNumber.compareTo(rightNumber)
+            leftNumber != null -> -1
+            rightNumber != null -> 1
+            else -> left.compareTo(right, ignoreCase = true)
         }
         if (comparison != 0) return comparison
     }
