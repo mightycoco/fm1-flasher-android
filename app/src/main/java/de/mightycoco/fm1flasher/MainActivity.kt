@@ -315,7 +315,12 @@ class MainActivity : ComponentActivity() {
                                     onDelete = { deleteLocalFirmware(it) },
                                     onUpdate = { updateLocalFirmware(it) },
                                     updatingFirmwareId = updatingFirmwareId,
-                                    downloadingFirmwareId = downloadingFirmwareId
+                                    downloadingFirmwareId = downloadingFirmwareId,
+                                    catalogMessage = catalogMessage,
+                                    onRollback = { file ->
+                                        selectedTab = AppTab.DEVICE
+                                        requestFirmwareFlash(file)
+                                    }
                                 )
                                 AppTab.BROWSE -> BrowseScreen(
                                     entries = catalog.filter {
@@ -476,7 +481,7 @@ class MainActivity : ComponentActivity() {
         expectedFirmwareFile(entry).let { it.isFile && it.length() > 0L }
 
     private fun downloadFirmware(entry: FirmwareEntry) {
-        if (downloadingFirmwareId != null) return
+        if (downloadingFirmwareId != null || updatingFirmwareId != null) return
         if (isFirmwareDownloaded(entry)) {
             downloadMessage = "This firmware version is already in your Library."
             selectedFirmware = null
@@ -510,7 +515,6 @@ class MainActivity : ComponentActivity() {
             return
         }
         val folder = File(filesDir, "firmware")
-        val prefix = entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) + "-"
         val targetName = expectedFirmwareFileName(entry)
         if (localFiles.any { it.name.equals(targetName, ignoreCase = true) }) {
             catalogMessage = "The latest catalogue version is already in your Library."
@@ -521,17 +525,8 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val downloaded = catalogRepository.downloadPackage(entry, folder)
-                    // Do not remove the previous version until the replacement has been
-                    // downloaded, size-checked and SHA-256 verified by the repository.
-                    folder.listFiles()?.filter {
-                        it.isFile && it.extension.equals("fwsc", true) &&
-                            it.name.startsWith(prefix, ignoreCase = true) &&
-                            !it.name.equals(downloaded.name, ignoreCase = true)
-                    }?.forEach { old ->
-                        check(old.delete()) { "New firmware verified, but could not remove old package ${old.name}." }
-                    }
-                    downloaded
+                    // Previous versions remain available as rollback copies.
+                    catalogRepository.downloadPackage(entry, folder)
                 }
             }
             updatingFirmwareId = null
@@ -1160,7 +1155,9 @@ private fun LibraryScreen(
     onDelete: (File) -> Unit,
     onUpdate: (FirmwareEntry) -> Unit,
     updatingFirmwareId: String?,
-    downloadingFirmwareId: String?
+    downloadingFirmwareId: String?,
+    catalogMessage: String?,
+    onRollback: (File) -> Unit
 ) {
     var deleteTarget by remember { mutableStateOf<File?>(null) }
     val totalBytes = files.sumOf { it.length() }
@@ -1173,6 +1170,10 @@ private fun LibraryScreen(
         Row(Modifier.fillMaxWidth().padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = onBrowse, modifier = Modifier.weight(1f)) { Text("Browse firmware") }
             OutlinedButton(onClick = onImport) { Text("Import .fwsc") }
+        }
+        catalogMessage?.let {
+            Text(it, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         if (files.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
@@ -1216,6 +1217,10 @@ private fun LibraryScreen(
                                 )
                                 Text("${formatBytes(file.length())} · ${if (matched != null) "Downloaded package" else "Local file"}",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                if (matched != null && !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true)) {
+                                    Text("Previous version · kept for rollback",
+                                        color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelSmall)
+                                }
                                 if (matched != null &&
                                     !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) &&
                                     files.none { it.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) }
@@ -1232,11 +1237,17 @@ private fun LibraryScreen(
                                 ) {
                                     TextButton(
                                         onClick = { onUpdate(matched) },
-                                        enabled = updatingFirmwareId != matched.id && downloadingFirmwareId == null
+                                        enabled = updatingFirmwareId == null && downloadingFirmwareId == null
                                     ) {
                                         if (updatingFirmwareId == matched.id) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                                         else Text("Update")
                                     }
+                                }
+                                if (matched != null && !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true)) {
+                                    TextButton(
+                                        onClick = { onRollback(file) },
+                                        enabled = updatingFirmwareId == null && downloadingFirmwareId == null
+                                    ) { Text("Flash this version") }
                                 }
                             }
                         }
@@ -1349,8 +1360,17 @@ private fun LinearLoading() {
 
 private fun expectedFirmwareFileName(firmware: FirmwareEntry): String {
     val safeId = firmware.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-    val safeVersion = firmware.version.ifBlank { firmware.tag.orEmpty() }.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
-    return "$safeId-$safeVersion.fwsc"
+    val rawVersion = firmware.version.ifBlank {
+        firmware.tag ?: runCatching {
+            val path = java.net.URL(requireNotNull(firmware.releaseUrl)).path
+            java.net.URLDecoder.decode(path.substringAfterLast('/'), "UTF-8")
+        }.getOrDefault("")
+    }
+    val safeVersion = rawVersion.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
+    val versionHash = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(rawVersion.toByteArray(Charsets.UTF_8))
+        .take(4).joinToString("") { "%02x".format(it) }
+    return "$safeId-$safeVersion-$versionHash.fwsc"
 }
 
 @Composable
