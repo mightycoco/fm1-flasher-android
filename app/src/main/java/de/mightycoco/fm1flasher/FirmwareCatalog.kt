@@ -27,7 +27,12 @@ data class FirmwareEntry(
     val repository: String?,
     val tag: String?,
     val assetPattern: String?,
-    val packageSize: Long?
+    val packageSize: Long?,
+    val displayName: String = "",
+    val videoUrl: String? = null,
+    val playUrl: String? = null,
+    val editorUrl: String? = null,
+    val cheatUrl: String? = null
 ) {
     val canDownload: Boolean
         get() = !repository.isNullOrBlank() &&
@@ -231,7 +236,7 @@ class FirmwareCatalogRepository(private val context: Context) {
                         maker = item.string("maker") ?: item.string("author") ?: "Unknown maker",
                         description = item.string("text") ?: item.string("description").orEmpty(),
                         version = item.string("version").orEmpty(),
-                        imageUrl = (item.string("card") ?: item.string("picture"))?.let(::absoluteHubUrl)?.takeIf { it.startsWith("https://") },
+                        imageUrl = (item.string("card") ?: item.string("picture") ?: item.string("image"))?.let(::absoluteHubUrl)?.takeIf { it.startsWith("https://") },
                         releaseUrl = item.string("release"),
                         chip = item.string("chip") ?: item.string("flash_chip"),
                         updateLoader = item.string("loader") ?: item.string("update_loader"),
@@ -239,7 +244,7 @@ class FirmwareCatalogRepository(private val context: Context) {
                         licence = item.string("lic") ?: item.string("licence") ?: item.string("license"),
                         identity = item.string("product") ?: item.string("identity"),
                         sha256 = item.string("sha256"),
-                        tags = item.opt("kind").let { kind ->
+                        tags = (item.opt("kinds") ?: item.opt("kind")).let { kind ->
                             when (kind) {
                                 is String -> listOf(kind)
                                 is JSONArray -> buildList { for (i in 0 until kind.length()) kind.optString(i).takeIf(String::isNotBlank)?.let(::add) }
@@ -249,7 +254,12 @@ class FirmwareCatalogRepository(private val context: Context) {
                         repository = item.string("repo"),
                         tag = item.string("tag"),
                         assetPattern = item.string("assetPkg"),
-                        packageSize = item.opt("size").let { if (it is Number) it.toLong() else null }
+                        packageSize = item.opt("size").let { if (it is Number) it.toLong() else null },
+                        displayName = item.string("displayname").orEmpty(),
+                        videoUrl = item.string("video")?.let(::absoluteHubUrl)?.takeIf { it.startsWith("https://") },
+                        playUrl = item.string("play")?.let(::absoluteHubUrl)?.takeIf { it.startsWith("https://") },
+                        editorUrl = item.string("editor")?.let(::absoluteHubUrl)?.takeIf { it.startsWith("https://") },
+                        cheatUrl = item.string("cheat")?.let(::absoluteHubUrl)?.takeIf { it.startsWith("https://") }
                     )
                 )
             }
