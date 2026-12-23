@@ -295,7 +295,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     BackHandler(enabled = flashRunning || flashPreparing || usbPermissionPending) { }
                     val snackbarHostState = remember { SnackbarHostState() }
-                    val openUpdatedFirmwareDetails = {
+                    val openUpdatedFirmwareDetails: () -> Unit = {
                         recentlyUpdatedFirmware?.let { firmware ->
                             selectedFirmware = firmware
                             selectedFirmwareFromLibrary = true
@@ -388,7 +388,7 @@ class MainActivity : ComponentActivity() {
                                     query = query,
                                     onQueryChange = { query = it },
                                     loading = catalogLoading,
-                                    message = catalogMessage,
+                                    message = catalogMessage?.takeUnless { it == recentlyUpdatedMessage },
                                     canRefresh = catalogRepository.shouldRefresh(),
                                     imageLoader = firmwareImageLoader,
                                     onRefresh = { refreshCatalog(force = false) },
@@ -1698,7 +1698,7 @@ private fun BrowseScreen(
             TextButton(onClick = onRefresh, enabled = !loading && canRefresh) { Text(if (loading) "Updating…" else "Refresh") }
         }
         if (loading) LinearLoading()
-        if (message != null && message != recentlyUpdatedMessage) Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        if (message != null) Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         LazyColumn(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
