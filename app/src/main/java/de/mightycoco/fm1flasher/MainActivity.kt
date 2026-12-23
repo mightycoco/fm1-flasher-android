@@ -61,9 +61,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -278,7 +281,14 @@ class MainActivity : ComponentActivity() {
                     contentColor = MaterialTheme.colorScheme.onBackground
                 ) {
                     BackHandler(enabled = flashRunning || flashPreparing || usbPermissionPending) { }
+                    val snackbarHostState = remember { SnackbarHostState() }
+                    LaunchedEffect(catalogMessage, selectedTab) {
+                        if (selectedTab == AppTab.LIBRARY) {
+                            catalogMessage?.let { snackbarHostState.showSnackbar(it) }
+                        }
+                    }
                     Scaffold(
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
                         containerColor = MaterialTheme.colorScheme.background,
                         bottomBar = {
                             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
@@ -318,6 +328,7 @@ class MainActivity : ComponentActivity() {
                                     onUpdate = { updateLocalFirmware(it) },
                                     updatingFirmwareId = updatingFirmwareId,
                                     downloadingFirmwareId = downloadingFirmwareId,
+                                    catalogMessage = catalogMessage,
                                     onRollback = { file ->
                                         selectedTab = AppTab.DEVICE
                                         requestFirmwareFlash(file)
@@ -1163,9 +1174,19 @@ private fun LibraryScreen(
     onUpdate: (FirmwareEntry) -> Unit,
     updatingFirmwareId: String?,
     downloadingFirmwareId: String?,
+    catalogMessage: String?,
     onRollback: (File) -> Unit
 ) {
     var deleteTarget by remember { mutableStateOf<File?>(null) }
+    var verifiedCataloguePackages by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    LaunchedEffect(files, entries) {
+        verifiedCataloguePackages = withContext(Dispatchers.IO) {
+            entries.associate { entry ->
+                val expected = files.firstOrNull { it.name.equals(expectedFirmwareFileName(entry), ignoreCase = true) }
+                entry.id to (expected?.let { verifyCataloguePackage(it, entry) } ?: false)
+            }
+        }
+    }
     val totalBytes = files.sumOf { it.length() }
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("FM-1 Library", "Your firmware collection")
@@ -1199,12 +1220,14 @@ private fun LibraryScreen(
                         }
                         .maxByOrNull { firmwareIdPrefix(it.id).length }
                     val latestPackageName = matched?.let(::expectedFirmwareFileName)
-                    val latestPackagePresent = latestPackageName != null &&
-                        files.any { it.name.equals(latestPackageName, ignoreCase = true) }
-                    val canUpdate = matched?.canDownload == true && !latestPackagePresent
-                    val isFlashable = file.isFile && file.extension.equals("fwsc", ignoreCase = true) && file.length() > 0L
-                    val isOlderPackage = matched != null && latestPackagePresent &&
-                        !file.name.equals(latestPackageName, ignoreCase = true)
+                    val latestPackageVerified = matched?.let { verifiedCataloguePackages[it.id] == true } == true
+                    val canUpdate = matched?.canDownload == true && !latestPackageVerified
+                    val isFlashable = file.isFile && file.extension.equals("fwsc", ignoreCase = true) &&
+                        file.length() in 1..64L * 1024L * 1024L
+                    val packageVersion = matched?.let { firmwareVersionFromFile(file, it) }
+                    val catalogueVersion = matched?.let(::catalogueVersion)
+                    val isOlderPackage = packageVersion != null && catalogueVersion != null &&
+                        compareFirmwareVersions(packageVersion, catalogueVersion) < 0
                     var actionsExpanded by remember(file.name) { mutableStateOf(false) }
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1235,8 +1258,12 @@ private fun LibraryScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                             }
                             Box {
-                                IconButton(onClick = { actionsExpanded = true }) {
-                                    Icon(Icons.Filled.MoreVert, contentDescription = "Firmware actions")
+                                if (updatingFirmwareId == matched?.id) {
+                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                } else {
+                                    IconButton(onClick = { actionsExpanded = true }) {
+                                        Icon(Icons.Filled.MoreVert, contentDescription = "Firmware actions")
+                                    }
                                 }
                                 DropdownMenu(
                                     expanded = actionsExpanded,
@@ -1296,6 +1323,62 @@ private fun LibraryScreen(
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
         )
     }
+}
+
+private fun verifyCataloguePackage(file: File, entry: FirmwareEntry): Boolean {
+    if (!file.isFile || file.length() != entry.packageSize) return false
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    file.inputStream().buffered().use { input ->
+        val buffer = ByteArray(32 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        .equals(entry.sha256, ignoreCase = true)
+}
+
+private fun catalogueVersion(entry: FirmwareEntry): String =
+    entry.version.ifBlank {
+        entry.tag?.takeIf(String::isNotBlank) ?: runCatching {
+            val path = java.net.URL(requireNotNull(entry.releaseUrl)).path
+            java.net.URLDecoder.decode(path.substringAfterLast('/'), "UTF-8")
+        }.getOrDefault("")
+    }
+
+private fun firmwareVersionFromFile(file: File, entry: FirmwareEntry): String? {
+    val prefix = firmwareIdPrefix(entry.id)
+    if (!file.name.startsWith(prefix, ignoreCase = true)) return null
+    val withoutExtension = file.name.removeSuffix(".fwsc")
+    val suffix = withoutExtension.takeLast(16)
+    if (!suffix.matches(Regex("[0-9a-fA-F]{16}"))) return null
+    val versionEnd = withoutExtension.length - 17
+    if (versionEnd <= prefix.length) return null
+    return withoutExtension.substring(prefix.length, versionEnd).takeIf(String::isNotBlank)
+}
+
+private fun compareFirmwareVersions(first: String, second: String): Int {
+    val tokensA = Regex("[0-9]+|[A-Za-z]+").findAll(first).map { it.value }.toList()
+    val tokensB = Regex("[0-9]+|[A-Za-z]+").findAll(second).map { it.value }.toList()
+    for (index in 0 until maxOf(tokensA.size, tokensB.size)) {
+        val a = tokensA.getOrNull(index) ?: return -1
+        val b = tokensB.getOrNull(index) ?: return 1
+        val numericA = a.toBigIntegerOrNull()
+        val numericB = b.toBigIntegerOrNull()
+        val comparison = if (numericA != null && numericB != null) {
+            numericA.compareTo(numericB)
+        } else if (numericA != null) {
+            1
+        } else if (numericB != null) {
+            -1
+        } else {
+            a.compareTo(b, ignoreCase = true)
+        }
+        if (comparison != 0) return comparison
+    }
+    return 0
 }
 
 private fun formatBytes(bytes: Long): String = when {
