@@ -94,7 +94,7 @@ class FirmwareCatalogRepository(private val context: Context) {
         val encodedTag = releaseUrl.path.removePrefix(expectedReleasePath)
         require(encodedTag.isNotBlank() && !encodedTag.contains("/")) { "Invalid release tag." }
         val decodedTag = java.net.URLDecoder.decode(encodedTag, "UTF-8")
-        require(entry.tag == null || decodedTag == entry.tag) { "Release tag does not match the catalogue." }
+        require(entry.tag.isNullOrBlank() || decodedTag == entry.tag) { "Release tag does not match the catalogue." }
 
         val apiTag = URLEncoder.encode(decodedTag, "UTF-8").replace("+", "%20")
         val apiUrl = "https://api.github.com/repos/$repo/releases/tags/$apiTag"
