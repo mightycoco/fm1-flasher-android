@@ -1193,15 +1193,15 @@ private fun LibraryScreen(
         } else {
             LazyColumn(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(files, key = { it.name }) { file ->
-                    val matched = entries.firstOrNull { entry ->
-                        file.name.startsWith(firmwareIdPrefix(entry.id), ignoreCase = true) ||
-                            (entries.count { other ->
-                                other.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) ==
-                                    entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-                            } == 1 && file.name.startsWith(
-                                entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) + "-", ignoreCase = true
-                            ))
-                    }
+                    val matched = entries
+                        .filter { entry ->
+                            file.name.startsWith(firmwareIdPrefix(entry.id), ignoreCase = true) ||
+                                file.name.startsWith(
+                                    entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) + "-",
+                                    ignoreCase = true
+                                )
+                        }
+                        .maxByOrNull { firmwareIdPrefix(it.id).length }
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (matched?.imageUrl != null) {
@@ -1239,7 +1239,7 @@ private fun LibraryScreen(
                                     !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) &&
                                     files.none { it.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) }
                                 ) {
-                                    Text("↑ Update available", color = MaterialTheme.colorScheme.tertiary,
+                                    Text("↑ Catalogue version available", color = MaterialTheme.colorScheme.tertiary,
                                         style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                                 }
                             }
@@ -1251,7 +1251,7 @@ private fun LibraryScreen(
                                         enabled = updatingFirmwareId == null && downloadingFirmwareId == null
                                     ) {
                                         if (updatingFirmwareId == matched.id) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        else Text("Update")
+                                        else Text("Download catalogue version")
                                     }
                                 }
                                 TextButton(
