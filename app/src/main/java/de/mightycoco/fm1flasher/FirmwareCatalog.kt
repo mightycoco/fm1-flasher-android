@@ -159,8 +159,12 @@ class FirmwareCatalogRepository(private val context: Context) {
 
         destinationDirectory.mkdirs()
         val safeId = entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-        val safeVersion = (entry.version.ifBlank { decodedTag }).replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
-        val destination = File(destinationDirectory, "$safeId-$safeVersion.fwsc")
+        val rawVersion = entry.version.ifBlank { decodedTag }
+        val safeVersion = rawVersion.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
+        val versionHash = MessageDigest.getInstance("SHA-256")
+            .digest(rawVersion.toByteArray(Charsets.UTF_8))
+            .take(4).joinToString("") { "%02x".format(it) }
+        val destination = File(destinationDirectory, "$safeId-$safeVersion-$versionHash.fwsc")
         val temporary = File(destinationDirectory, destination.name + ".part")
         val connection = (assetUrl.openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
