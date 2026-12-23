@@ -1242,7 +1242,13 @@ private fun LibraryScreen(
                 } ?: return@mapNotNull null
                 val version = firmwareVersionFromFile(file, entry) ?: return@mapNotNull null
                 val latest = catalogueVersion(entry)
-                if ((isCatalogueDownload(file, entry) || isCatalogueManagedFilename(file, entry)) &&
+                val hasProvenance = catalogueProvenanceFile(file).exists()
+                val isRecognizedCataloguePackage = if (hasProvenance) {
+                    isCatalogueDownload(file, entry)
+                } else {
+                    isCatalogueManagedFilename(file, entry)
+                }
+                if (isRecognizedCataloguePackage &&
                     compareFirmwareVersions(version, latest)?.let { it < 0 } == true) file.name else null
             }.toSet()
             verified to outdated
@@ -1441,13 +1447,25 @@ private fun isCatalogueDownload(file: File, entry: FirmwareEntry): Boolean = run
 }.getOrDefault(false)
 
 private fun isCatalogueManagedFilename(file: File, entry: FirmwareEntry): Boolean {
+    if (!file.isFile || !file.extension.equals("fwsc", ignoreCase = true) ||
+        file.length() !in 1..64L * 1024L * 1024L
+    ) return false
     val name = file.name.removeSuffix(".fwsc")
-    val prefix = firmwareIdPrefix(entry.id)
-    if (!name.startsWith(prefix, ignoreCase = true)) return false
+    val currentPrefix = firmwareIdPrefix(entry.id)
+    val legacyPrefix = entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80) + "-"
+    val prefix = when {
+        name.startsWith(currentPrefix, ignoreCase = true) -> currentPrefix
+        name.startsWith(legacyPrefix, ignoreCase = true) -> legacyPrefix
+        else -> return false
+    }
     val suffix = name.substring(prefix.length)
     val version = suffix.substringBeforeLast('-', "")
     val versionHash = suffix.substringAfterLast('-', "")
-    return version.isNotBlank() && versionHash.matches(Regex("[0-9a-fA-F]{16}"))
+    if (version.isBlank() || !versionHash.matches(Regex("[0-9a-fA-F]{16}"))) return false
+    val expectedVersionHash = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(version.toByteArray(Charsets.UTF_8))
+        .take(8).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    return versionHash.equals(expectedVersionHash, ignoreCase = true)
 }
 
 private fun verifyCataloguePackage(file: File, entry: FirmwareEntry): Boolean {
@@ -1470,7 +1488,10 @@ private fun localFirmwareNeedsUpdate(entry: FirmwareEntry, files: List<File>): B
     val latest = catalogueVersion(entry)
     return files.any { file ->
         if (!file.isFile || !file.extension.equals("fwsc", ignoreCase = true)) return@any false
-        if (!isCatalogueManagedFilename(file, entry)) return@any false
+        val hasProvenance = catalogueProvenanceFile(file).exists()
+        val recognized = if (hasProvenance) isCatalogueDownload(file, entry)
+            else isCatalogueManagedFilename(file, entry)
+        if (!recognized) return@any false
         val localVersion = firmwareVersionFromFile(file, entry) ?: return@any false
         compareFirmwareVersions(localVersion, latest)?.let { it < 0 } == true
     }
@@ -2098,15 +2119,3 @@ private fun SettingsScreen(
             onClick = onForceRefresh,
             enabled = !loading,
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-        ) { Text(if (loading) "Updating catalogue…" else "Force reload online catalogue") }
-        if (loading) LinearLoading()
-        if (message != null) {
-            Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        }
-        Text("Catalogue data is attributed to The Firmware Hub under CC BY 4.0. Firmware artwork and descriptions remain the property of their makers.", Modifier.padding(horizontal = 20.dp))
-        TextButton(onClick = onOpenHub) {
-            Text("The Firmware Hub · thefirmwarehub.com ↗", color = MaterialTheme.colorScheme.primary)
-        }
-        Text("Catalogue data is displayed in a mobile layout; the catalogue itself is not modified.", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outline, style = MaterialTheme.typography.bodySmall)
-    }
-}
