@@ -20,6 +20,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
@@ -65,6 +67,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -119,6 +122,8 @@ class MainActivity : ComponentActivity() {
     private var selectedTab by mutableStateOf(AppTab.LIBRARY)
     private var query by mutableStateOf("")
     private var selectedFirmware by mutableStateOf<FirmwareEntry?>(null)
+    private var selectedFirmwareFromLibrary by mutableStateOf(false)
+    private var recentlyUpdatedFirmware by mutableStateOf<FirmwareEntry?>(null)
     private var downloadingFirmwareId by mutableStateOf<String?>(null)
     private var updatingFirmwareId by mutableStateOf<String?>(null)
     private var downloadMessage by mutableStateOf<String?>(null)
@@ -292,7 +297,23 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     Scaffold(
-                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        snackbarHost = {
+                            SnackbarHost(snackbarHostState) { data ->
+                                Snackbar(
+                                    snackbarData = data,
+                                    modifier = Modifier.clickable(
+                                        enabled = recentlyUpdatedFirmware != null &&
+                                            data.visuals.message.startsWith("Updated ")
+                                    ) {
+                                        recentlyUpdatedFirmware?.let { firmware ->
+                                            selectedFirmware = firmware
+                                            selectedFirmwareFromLibrary = true
+                                            snackbarHostState.currentSnackbarData?.dismiss()
+                                        }
+                                    }
+                                )
+                            }
+                        },
                         containerColor = MaterialTheme.colorScheme.background,
                         bottomBar = {
                             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
@@ -352,7 +373,7 @@ class MainActivity : ComponentActivity() {
                                     canRefresh = catalogRepository.shouldRefresh(),
                                     imageLoader = firmwareImageLoader,
                                     onRefresh = { refreshCatalog(force = false) },
-                                    onSelect = { selectedFirmware = it }
+                                    onSelect = { selectedFirmware = it; selectedFirmwareFromLibrary = false }
                                 )
                                 AppTab.DEVICE -> DeviceScreen(
                                     devices = midiDevices,
@@ -405,10 +426,17 @@ class MainActivity : ComponentActivity() {
                             firmware = firmware,
                             imageLoader = firmwareImageLoader,
                             downloading = downloadingFirmwareId == firmware.id,
+                            updating = updatingFirmwareId == firmware.id,
                             alreadyDownloaded = isFirmwareDownloaded(firmware),
+                            updateAvailable = localFirmwareNeedsUpdate(firmware, localFiles),
+                            showDownloadAction = !selectedFirmwareFromLibrary,
                             downloadMessage = downloadMessage,
                             onDownload = { downloadFirmware(firmware) },
-                            onDismiss = { selectedFirmware = null },
+                            onUpdate = { updateLocalFirmware(firmware) },
+                            onDismiss = {
+                                selectedFirmware = null
+                                selectedFirmwareFromLibrary = false
+                            },
                             openUrl = { openUrl(it) }
                         )
                     }
@@ -561,9 +589,11 @@ class MainActivity : ComponentActivity() {
             updatingFirmwareId = null
             result.onSuccess { file ->
                 refreshLocalFiles()
-                catalogMessage = "Catalogue package verified and available: ${file.name}. Previous versions were kept for rollback."
+                recentlyUpdatedFirmware = entry
+                catalogMessage = "Updated ${entry.displayName.ifBlank { entry.name }} · ${catalogueVersion(entry)}"
             }.onFailure { error ->
                 refreshLocalFiles()
+                recentlyUpdatedFirmware = null
                 catalogMessage = "Firmware update failed: ${error.message ?: "unknown error"}."
             }
         }
@@ -1435,6 +1465,17 @@ private fun verifyCataloguePackage(file: File, entry: FirmwareEntry): Boolean {
         .equals(entry.sha256, ignoreCase = true)
 }
 
+private fun localFirmwareNeedsUpdate(entry: FirmwareEntry, files: List<File>): Boolean {
+    if (!entry.canDownload) return false
+    val latest = catalogueVersion(entry)
+    return files.any { file ->
+        if (!file.isFile || !file.extension.equals("fwsc", ignoreCase = true)) return@any false
+        if (!isCatalogueManagedFilename(file, entry)) return@any false
+        val localVersion = firmwareVersionFromFile(file, entry) ?: return@any false
+        compareFirmwareVersions(localVersion, latest)?.let { it < 0 } == true
+    }
+}
+
 private fun catalogueVersion(entry: FirmwareEntry): String =
     entry.version.ifBlank {
         entry.tag?.takeIf(String::isNotBlank) ?: runCatching {
@@ -1557,15 +1598,12 @@ private fun BrowseScreen(
             items(entries, key = { it.id }) { firmware ->
                 val expectedName = expectedFirmwareFileName(firmware)
                 val downloaded = localFiles.any { it.name.equals(expectedName, ignoreCase = true) && it.length() > 0L }
-                val olderLocalCopy = localFiles.any {
-                    it.name.startsWith(firmware.id.replace(Regex("[^A-Za-z0-9._-]"), "_") + "-") &&
-                        !it.name.equals(expectedName, ignoreCase = true)
-                }
+                val updateAvailable = localFirmwareNeedsUpdate(firmware, localFiles)
                 FirmwareCard(
                     firmware, imageLoader,
                     downloadState = when {
                         downloaded -> "Downloaded"
-                        olderLocalCopy && firmware.canDownload -> "↑ Update available"
+                        updateAvailable && firmware.canDownload -> "↑ Update available"
                         firmware.canDownload -> "↓ Download available"
                         else -> null
                     },
