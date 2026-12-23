@@ -116,9 +116,18 @@ internal class UsbFlashBackup(
                 byteArrayOf(0) + le16(crc16(encrypted))
             usb.execute(cdb(WRITE_MEMORY, writeArgs), dataOut = encrypted)
 
-            // The reset is immediate; losing the JUMP response is expected.
+            // A successful response is fine. Only suppress a transport failure if
+            // the USB device actually disappeared during the reset; command refusals
+            // and failures while it remains attached must reach the caller.
             val jumpArgs = be32(target) + be16(LOADER_ARG)
-            runCatching { usb.execute(cdb(JUMP, jumpArgs), dataInLength = 16) }
+            try {
+                usb.execute(cdb(JUMP, jumpArgs), dataInLength = 16)
+            } catch (error: Exception) {
+                val stillAttached = manager.deviceList.values.any {
+                    it.deviceName == device.deviceName && it.deviceId == device.deviceId
+                }
+                if (error is ScsiCommandRefused || stillAttached) throw error
+            }
         }
     }
 
@@ -303,10 +312,11 @@ internal class UsbFlashBackup(
     }
 
     private fun readVerifiedFlash(usb: UsbMassStorageTransport): ByteArray {
+        val deadlineNanos = System.nanoTime() + 90_000_000_000L
         onProgress("Reading flash, pass 1 of 2…")
-        val first = readFlash(usb, 1)
+        val first = readFlash(usb, 1, deadlineNanos)
         onProgress("Reading flash, pass 2 of 2…")
-        val second = readFlash(usb, 2)
+        val second = readFlash(usb, 2, deadlineNanos)
         check(first.contentEquals(second)) {
             "The two flash reads differ. Backup rejected; no file was saved."
         }
@@ -415,10 +425,13 @@ internal class UsbFlashBackup(
         }
     }
 
-    private fun readFlash(usb: UsbMassStorageTransport, pass: Int): ByteArray {
+    private fun readFlash(usb: UsbMassStorageTransport, pass: Int, deadlineNanos: Long): ByteArray {
         val bytes = ByteArray(FLASH_SIZE)
         var offset = 0
         while (offset < bytes.size) {
+            check(System.nanoTime() <= deadlineNanos) {
+                "Flash inspection exceeded its 90-second time limit. Check the USB connection and retry."
+            }
             val count = minOf(READ_CHUNK, bytes.size - offset)
             val chunk = usb.execute(cdb(READ_FLASH, be32(offset.toLong()) + be16(count)), dataInLength = count)
             check(chunk.size == count) { "Short flash read at 0x" + offset.toString(16) + "." }
