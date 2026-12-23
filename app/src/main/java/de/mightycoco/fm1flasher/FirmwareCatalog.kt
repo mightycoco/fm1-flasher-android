@@ -94,7 +94,7 @@ class FirmwareCatalogRepository(private val context: Context) {
         val encodedTag = releaseUrl.path.removePrefix(expectedReleasePath)
         require(encodedTag.isNotBlank() && !encodedTag.contains("/")) { "Invalid release tag." }
         val decodedTag = java.net.URLDecoder.decode(encodedTag, "UTF-8")
-        require(entry.tag == null || decodedTag == entry.tag) { "Release tag does not match the catalogue." }
+        require(entry.tag.isNullOrBlank() || decodedTag == entry.tag) { "Release tag does not match the catalogue." }
 
         val apiTag = URLEncoder.encode(decodedTag, "UTF-8").replace("+", "%20")
         val apiUrl = "https://api.github.com/repos/$repo/releases/tags/$apiTag"
@@ -158,9 +158,17 @@ class FirmwareCatalogRepository(private val context: Context) {
         }
 
         destinationDirectory.mkdirs()
-        val safeId = entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-        val safeVersion = (entry.version.ifBlank { decodedTag }).replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
-        val destination = File(destinationDirectory, "$safeId-$safeVersion.fwsc")
+        val safeIdPart = entry.id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+        val idHash = MessageDigest.getInstance("SHA-256")
+            .digest(entry.id.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val safeId = "$safeIdPart-$idHash"
+        val rawVersion = entry.version.ifBlank { decodedTag }
+        val safeVersion = rawVersion.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
+        val versionHash = MessageDigest.getInstance("SHA-256")
+            .digest(rawVersion.toByteArray(Charsets.UTF_8))
+            .take(8).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val destination = File(destinationDirectory, "$safeId-$safeVersion-$versionHash.fwsc")
         val temporary = File(destinationDirectory, destination.name + ".part")
         val connection = (assetUrl.openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
