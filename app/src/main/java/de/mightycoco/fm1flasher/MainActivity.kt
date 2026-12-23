@@ -20,6 +20,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
@@ -292,14 +293,12 @@ class MainActivity : ComponentActivity() {
                 ) {
                     BackHandler(enabled = flashRunning || flashPreparing || usbPermissionPending) { }
                     val snackbarHostState = remember { SnackbarHostState() }
-                    LaunchedEffect(catalogMessage, selectedTab) {
-                        if (selectedTab == AppTab.LIBRARY) {
-                            catalogMessage?.let { message ->
-                                snackbarHostState.showSnackbar(
-                                    message = message,
-                                    actionLabel = if (message == recentlyUpdatedMessage) "Details" else null
-                                )
-                            }
+                    LaunchedEffect(catalogMessage) {
+                        catalogMessage?.let { message ->
+                            snackbarHostState.showSnackbar(
+                                message = message,
+                                actionLabel = if (message == recentlyUpdatedMessage) "Details" else null
+                            )
                         }
                     }
                     Scaffold(
@@ -362,6 +361,11 @@ class MainActivity : ComponentActivity() {
                                     updatingFirmwareId = updatingFirmwareId,
                                     downloadingFirmwareId = downloadingFirmwareId,
                                     catalogMessage = catalogMessage,
+                                    onSelect = { firmware ->
+                                        selectedFirmware = firmware
+                                        selectedFirmwareFromLibrary = true
+                                        downloadMessage = null
+                                    },
                                     onRollback = { file ->
                                         selectedTab = AppTab.DEVICE
                                         requestFirmwareFlash(file)
@@ -1231,6 +1235,7 @@ private fun LibraryScreen(
     updatingFirmwareId: String?,
     downloadingFirmwareId: String?,
     catalogMessage: String?,
+    onSelect: (FirmwareEntry) -> Unit,
     onRollback: (File) -> Unit
 ) {
     var deleteTarget by remember { mutableStateOf<File?>(null) }
@@ -1316,7 +1321,11 @@ private fun LibraryScreen(
                         compareFirmwareVersions(packageVersion, catalogueVersion)?.let { it < 0 } == true
                     val catalogueUpdateAvailable = file.name in outdatedCataloguePackages
                     var actionsExpanded by remember(file.name) { mutableStateOf(false) }
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                    Card(
+                        onClick = { matched?.let(onSelect) },
+                        enabled = matched != null,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (matched?.imageUrl != null) {
                                 AsyncImage(
@@ -1337,10 +1346,28 @@ private fun LibraryScreen(
                             }
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
                                 Text(matched?.let { it.displayName.ifBlank { it.name } } ?: file.nameWithoutExtension, fontWeight = FontWeight.SemiBold)
-                                if (matched != null) Text(
-                                    listOfNotNull(matched.maker, matched.version.takeIf(String::isNotBlank)?.let { "v$it" }).joinToString(" · "),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall
-                                )
+                                if (matched != null) {
+                                    Text(
+                                        matched.maker,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            matched.version.takeIf(String::isNotBlank)?.let { "v$it" } ?: "Version unknown",
+                                            color = MaterialTheme.colorScheme.primary,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            "View details",
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
                                         "${formatBytes(file.length())}",
@@ -1635,9 +1662,8 @@ private fun BrowseScreen(
                 FirmwareCard(
                     firmware, imageLoader,
                     downloadState = when {
-                        downloaded -> "Downloaded"
                         updateAvailable && firmware.canDownload -> "↑ Update available"
-                        firmware.canDownload -> "↓ Download available"
+                        downloaded -> "Downloaded"
                         else -> null
                     },
                     onClick = { onSelect(firmware) }
@@ -1717,11 +1743,16 @@ private fun FirmwareCard(
                 if (firmware.description.isNotBlank()) {
                     Text(firmware.description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 2)
                 }
-                Text(
-                    listOfNotNull(firmware.version.takeIf(String::isNotBlank)?.let { "v$it" }, firmware.device).joinToString(" · "),
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelSmall
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        listOfNotNull(firmware.version.takeIf(String::isNotBlank)?.let { "v$it" }, firmware.device).joinToString(" · "),
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1
+                    )
+                    Text("View details", color = MaterialTheme.colorScheme.secondary,
+                        style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                }
                 if (downloadState != null) {
                     Text(downloadState,
                         color = when {
@@ -1732,7 +1763,6 @@ private fun FirmwareCard(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold)
                 }
-                Text("View details  ›", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -1791,15 +1821,15 @@ private fun FirmwareDetailsDialog(
                     Text(firmware.tags.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
                 }
                 firmware.device?.let { Text("Device: $it", style = MaterialTheme.typography.bodyMedium) }
-                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        firmware.videoUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Watch video ↗") } }
-                        firmware.playUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Play ↗") } }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        firmware.editorUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Editor ↗") } }
-                        firmware.cheatUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Cheat sheet ↗") } }
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    firmware.videoUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Video ↗") } }
+                    firmware.playUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Play ↗") } }
+                    firmware.editorUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Editor ↗") } }
+                    firmware.cheatUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Cheat sheet ↗") } }
                 }
                 val technicalDetails = listOfNotNull(
                     firmware.identity?.let { "Device identity: $it" },
