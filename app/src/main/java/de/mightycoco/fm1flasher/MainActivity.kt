@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material3.AlertDialog
@@ -52,6 +53,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -59,9 +61,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -276,7 +281,14 @@ class MainActivity : ComponentActivity() {
                     contentColor = MaterialTheme.colorScheme.onBackground
                 ) {
                     BackHandler(enabled = flashRunning || flashPreparing || usbPermissionPending) { }
+                    val snackbarHostState = remember { SnackbarHostState() }
+                    LaunchedEffect(catalogMessage, selectedTab) {
+                        if (selectedTab == AppTab.LIBRARY) {
+                            catalogMessage?.let { snackbarHostState.showSnackbar(it) }
+                        }
+                    }
                     Scaffold(
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
                         containerColor = MaterialTheme.colorScheme.background,
                         bottomBar = {
                             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
@@ -1166,6 +1178,15 @@ private fun LibraryScreen(
     onRollback: (File) -> Unit
 ) {
     var deleteTarget by remember { mutableStateOf<File?>(null) }
+    var verifiedCataloguePackages by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    LaunchedEffect(files, entries) {
+        verifiedCataloguePackages = withContext(Dispatchers.IO) {
+            entries.associate { entry ->
+                val expected = files.firstOrNull { it.name.equals(expectedFirmwareFileName(entry), ignoreCase = true) }
+                entry.id to (expected?.let { verifyCataloguePackage(it, entry) } ?: false)
+            }
+        }
+    }
     val totalBytes = files.sumOf { it.length() }
     Column(Modifier.fillMaxSize()) {
         ScreenHeader("FM-1 Library", "Your firmware collection")
@@ -1176,10 +1197,6 @@ private fun LibraryScreen(
         Row(Modifier.fillMaxWidth().padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(onClick = onBrowse, modifier = Modifier.weight(1f)) { Text("Browse firmware") }
             OutlinedButton(onClick = onImport) { Text("Import .fwsc") }
-        }
-        catalogMessage?.let {
-            Text(it, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         if (files.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
@@ -1202,6 +1219,16 @@ private fun LibraryScreen(
                                 )
                         }
                         .maxByOrNull { firmwareIdPrefix(it.id).length }
+                    val latestPackageVerified = matched?.let { verifiedCataloguePackages[it.id] == true } == true
+                    val canUpdate = matched?.canDownload == true && !latestPackageVerified
+                    val isFlashable = file.isFile && file.extension.equals("fwsc", ignoreCase = true) &&
+                        file.length() in 1..64L * 1024L * 1024L
+                    val packageVersion = matched?.let { firmwareVersionFromFile(file, it) }
+                    val catalogueVersion = matched?.let(::catalogueVersion)
+                    val isOlderPackage = latestPackageVerified && packageVersion != null &&
+                        catalogueVersion != null &&
+                        compareFirmwareVersions(packageVersion, catalogueVersion)?.let { it < 0 } == true
+                    var actionsExpanded by remember(file.name) { mutableStateOf(false) }
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (matched?.imageUrl != null) {
@@ -1229,35 +1256,53 @@ private fun LibraryScreen(
                                 )
                                 Text("${formatBytes(file.length())} · ${if (matched != null) "Downloaded package" else "Local file"}",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                                if (matched != null && !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) ||
-                                    matched == null
-                                ) {
-                                    Text("Previous or imported package · kept for rollback",
-                                        color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelSmall)
-                                }
-                                if (matched != null &&
-                                    !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) &&
-                                    files.none { it.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) }
-                                ) {
-                                    Text("↑ Catalogue version available", color = MaterialTheme.colorScheme.tertiary,
-                                        style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                }
                             }
-                            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                TextButton(onClick = { deleteTarget = file }) { Text("Delete") }
-                                if (matched != null && matched.canDownload) {
-                                    TextButton(
-                                        onClick = { onUpdate(matched) },
-                                        enabled = updatingFirmwareId == null && downloadingFirmwareId == null
-                                    ) {
-                                        if (updatingFirmwareId == matched.id) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        else Text("Download catalogue version")
-                                    }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (updatingFirmwareId == matched?.id) {
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                                 }
-                                TextButton(
-                                    onClick = { onRollback(file) },
-                                    enabled = updatingFirmwareId == null && downloadingFirmwareId == null
-                                ) { Text("Flash this version") }
+                                Box {
+                                    IconButton(onClick = { actionsExpanded = true }) {
+                                        Icon(Icons.Filled.MoreVert, contentDescription = "Firmware actions")
+                                    }
+                                DropdownMenu(
+                                    expanded = actionsExpanded,
+                                    onDismissRequest = { actionsExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Delete") },
+                                        onClick = {
+                                            actionsExpanded = false
+                                            deleteTarget = file
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Update") },
+                                        enabled = canUpdate && updatingFirmwareId == null && downloadingFirmwareId == null,
+                                        onClick = {
+                                            actionsExpanded = false
+                                            matched?.let(onUpdate)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Flash") },
+                                        enabled = isFlashable && updatingFirmwareId == null && downloadingFirmwareId == null,
+                                        onClick = {
+                                            actionsExpanded = false
+                                            onRollback(file)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Rollback") },
+                                        enabled = isOlderPackage && isFlashable &&
+                                            updatingFirmwareId == null && downloadingFirmwareId == null,
+                                        onClick = {
+                                            actionsExpanded = false
+                                            onRollback(file)
+                                        }
+                                    )
+                                }
+                                }
                             }
                         }
                     }
@@ -1279,6 +1324,77 @@ private fun LibraryScreen(
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } }
         )
     }
+}
+
+private fun verifyCataloguePackage(file: File, entry: FirmwareEntry): Boolean {
+    if (!file.isFile || file.length() != entry.packageSize) return false
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    file.inputStream().buffered().use { input ->
+        val buffer = ByteArray(32 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        .equals(entry.sha256, ignoreCase = true)
+}
+
+private fun catalogueVersion(entry: FirmwareEntry): String =
+    entry.version.ifBlank {
+        entry.tag?.takeIf(String::isNotBlank) ?: runCatching {
+            val path = java.net.URL(requireNotNull(entry.releaseUrl)).path
+            java.net.URLDecoder.decode(path.substringAfterLast('/'), "UTF-8")
+        }.getOrDefault("")
+    }
+
+private fun firmwareVersionFromFile(file: File, entry: FirmwareEntry): String? {
+    val prefix = firmwareIdPrefix(entry.id)
+    if (!file.name.startsWith(prefix, ignoreCase = true)) return null
+    val withoutExtension = file.name.removeSuffix(".fwsc")
+    val suffix = withoutExtension.takeLast(16)
+    if (!suffix.matches(Regex("[0-9a-fA-F]{16}"))) return null
+    val versionEnd = withoutExtension.length - 17
+    if (versionEnd <= prefix.length) return null
+    return withoutExtension.substring(prefix.length, versionEnd).takeIf(String::isNotBlank)
+}
+
+private fun compareFirmwareVersions(first: String, second: String): Int? {
+    fun parse(value: String): Pair<List<java.math.BigInteger>, List<String>?>? {
+        val match = Regex("^[vV]?(\\d+(?:\\.\\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\\+.*)?$").matchEntire(value)
+            ?: return null
+        val numbers = match.groupValues[1].split('.').mapNotNull(String::toBigIntegerOrNull)
+        if (numbers.isEmpty()) return null
+        val prerelease = match.groupValues[2].takeIf(String::isNotBlank)?.split('.')
+        return numbers to prerelease
+    }
+    val a = parse(first) ?: return null
+    val b = parse(second) ?: return null
+    for (index in 0 until maxOf(a.first.size, b.first.size)) {
+        val comparison = (a.first.getOrNull(index) ?: java.math.BigInteger.ZERO)
+            .compareTo(b.first.getOrNull(index) ?: java.math.BigInteger.ZERO)
+        if (comparison != 0) return comparison
+    }
+    val preA = a.second
+    val preB = b.second
+    if (preA == null && preB == null) return 0
+    if (preA == null) return 1
+    if (preB == null) return -1
+    for (index in 0 until maxOf(preA.size, preB.size)) {
+        val left = preA.getOrNull(index) ?: return -1
+        val right = preB.getOrNull(index) ?: return 1
+        val leftNumber = left.toBigIntegerOrNull()
+        val rightNumber = right.toBigIntegerOrNull()
+        val comparison = when {
+            leftNumber != null && rightNumber != null -> leftNumber.compareTo(rightNumber)
+            leftNumber != null -> -1
+            rightNumber != null -> 1
+            else -> left.compareTo(right, ignoreCase = true)
+        }
+        if (comparison != 0) return comparison
+    }
+    return 0
 }
 
 private fun formatBytes(bytes: Long): String = when {
