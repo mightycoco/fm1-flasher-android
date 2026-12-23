@@ -604,7 +604,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun runFlashMapInspection(device: UsbDevice) {
+        if (flashRunning || flashPreparing || backupRunning) return
         val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
+        flashPreparing = true
         flashMessage = "Reading and verifying the FM-1 memory map…"
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -615,6 +617,7 @@ class MainActivity : ComponentActivity() {
                     ).inspectFlashMap()
                 }
             }
+            flashPreparing = false
             result.onSuccess {
                 flashMapSnapshot = it
                 flashMessage = "Memory map read and verified."
