@@ -6,6 +6,7 @@ This document records agreed product behavior and is the source of truth for imp
 
 - The Library lists locally stored firmware packages and local files.
 - Downloaded packages are identified separately from arbitrary imported local files.
+- Catalogue-download provenance is recorded alongside the package and bound to its SHA-256; replacing a package through import invalidates that provenance.
 - When a downloaded package belongs to a catalogue entry, show its package size and the label **Downloaded package**.
 - If the catalogue contains a downloadable version newer than the downloaded package, show the short status **Update available** immediately after **Downloaded package**, on the same metadata line and in a distinct accent color.
 - Show **Update available** only when the local package version and catalogue version can be compared and the catalogue version is newer. Do not show it for imported files, unknown/unparseable versions, equal versions, or newer local versions.
