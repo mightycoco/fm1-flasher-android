@@ -321,6 +321,7 @@ class MainActivity : ComponentActivity() {
                             when (selectedTab) {
                                 AppTab.LIBRARY -> LibraryScreen(
                                     files = localFiles,
+                                    filesRevision = localFilesRevision,
                                     entries = catalog,
                                     imageLoader = firmwareImageLoader,
                                     onBrowse = { selectedTab = AppTab.BROWSE },
@@ -1174,6 +1175,7 @@ private fun ScreenHeader(title: String, subtitle: String? = null) {
 @Composable
 private fun LibraryScreen(
     files: List<File>,
+    filesRevision: Int,
     entries: List<FirmwareEntry>,
     imageLoader: ImageLoader,
     onBrowse: () -> Unit,
@@ -1188,7 +1190,7 @@ private fun LibraryScreen(
     var deleteTarget by remember { mutableStateOf<File?>(null) }
     var verifiedCataloguePackages by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var outdatedCataloguePackages by remember { mutableStateOf<Set<String>>(emptySet()) }
-    LaunchedEffect(files.map { Triple(it.absolutePath, it.length(), it.lastModified()) }, entries) {
+    LaunchedEffect(filesRevision, files.map { Triple(it.absolutePath, it.length(), it.lastModified()) }, entries) {
         val results = withContext(Dispatchers.IO) {
             val verified = entries.associate { entry ->
                 val expected = files.firstOrNull { it.name.equals(expectedFirmwareFileName(entry), ignoreCase = true) }
