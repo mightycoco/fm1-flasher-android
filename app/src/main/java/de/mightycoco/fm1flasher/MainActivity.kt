@@ -1710,17 +1710,27 @@ private fun FirmwareDetailsDialog(
     firmware: FirmwareEntry,
     imageLoader: ImageLoader,
     downloading: Boolean,
+    updating: Boolean,
     alreadyDownloaded: Boolean,
+    updateAvailable: Boolean,
+    showDownloadAction: Boolean,
     downloadMessage: String?,
     onDownload: () -> Unit,
+    onUpdate: () -> Unit,
     onDismiss: () -> Unit,
     openUrl: (String) -> Unit
 ) {
+    val displayName = firmware.displayName.ifBlank { firmware.name }
+    val showUpdate = firmware.canDownload && updateAvailable
+    val showDownload = showDownloadAction && firmware.canDownload && !alreadyDownloaded && !updateAvailable
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(firmware.name) },
+        title = { Text(displayName, style = MaterialTheme.typography.headlineSmall) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 firmware.imageUrl?.let {
                     AsyncImage(
                         model = ImageRequest.Builder(androidx.compose.ui.platform.LocalContext.current)
@@ -1729,33 +1739,71 @@ private fun FirmwareDetailsDialog(
                             .memoryCachePolicy(CachePolicy.ENABLED)
                             .build(),
                         imageLoader = imageLoader,
-                        contentDescription = "${firmware.name} artwork",
-                        modifier = Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(12.dp)),
+                        contentDescription = "$displayName artwork",
+                        modifier = Modifier.fillMaxWidth().height(176.dp).clip(RoundedCornerShape(16.dp)),
                         contentScale = androidx.compose.ui.layout.ContentScale.Crop
                     )
                 }
-                Text("Maker: ${firmware.maker}")
-                if (firmware.version.isNotBlank()) Text("Version: ${firmware.version}")
-                firmware.device?.let { Text("Device: $it") }
-                firmware.identity?.let { Text("Device identity: $it") }
-                firmware.chip?.let { Text("Flash chip: $it") }
-                firmware.updateLoader?.let { Text("Update loader: $it") }
-                firmware.sha256?.let { Text("SHA-256: $it", style = MaterialTheme.typography.bodySmall) }
-                firmware.licence?.let { Text("Licence: $it") }
-                if (firmware.description.isNotBlank()) Text(firmware.description)
-                if (downloadMessage != null) Text(downloadMessage, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                if (!firmware.canDownload) {
-                    Text("No verified .fwsc release asset is available in the catalogue for this entry.", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
-                } else if (alreadyDownloaded) {
-                    Text("This exact version is already stored in your Library.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(firmware.maker, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (firmware.version.isNotBlank()) {
+                        Spacer(Modifier.weight(1f))
+                        Text("v${firmware.version}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    }
                 }
-                Text("The package is downloaded from the maker's GitHub release and checked against the catalogue SHA-256 before it is added to your Library.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                if (firmware.description.isNotBlank()) {
+                    Text(firmware.description, style = MaterialTheme.typography.bodyLarge)
+                }
+                if (firmware.tags.isNotEmpty()) {
+                    Text(firmware.tags.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+                }
+                firmware.device?.let { Text("Device: $it", style = MaterialTheme.typography.bodyMedium) }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    firmware.videoUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Watch video ↗") } }
+                    firmware.playUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Play ↗") } }
+                    firmware.editorUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Editor ↗") } }
+                    firmware.cheatUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Cheat sheet ↗") } }
+                }
+                val technicalDetails = listOfNotNull(
+                    firmware.identity?.let { "Device identity: $it" },
+                    firmware.chip?.let { "Flash chip: $it" },
+                    firmware.updateLoader?.let { "Update loader: $it" },
+                    firmware.licence?.let { "Licence: $it" },
+                    firmware.sha256?.let { "SHA-256: $it" }
+                )
+                if (technicalDetails.isNotEmpty()) {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text("Technical details", style = MaterialTheme.typography.titleSmall)
+                            technicalDetails.forEach { detail ->
+                                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+                if (downloadMessage != null) {
+                    Text(downloadMessage, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                when {
+                    updateAvailable && !firmware.canDownload ->
+                        Text("A newer catalogue version is listed, but no verified package is available.", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
+                    alreadyDownloaded && !updateAvailable ->
+                        Text("This version is already in your Library.", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                    !firmware.canDownload ->
+                        Text("No verified release package is available for this entry.", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodySmall)
+                }
             }
         },
         confirmButton = {
-            Button(onClick = onDownload, enabled = firmware.canDownload && !downloading && !alreadyDownloaded) {
-                if (downloading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                else Text(if (alreadyDownloaded) "Already downloaded" else "Download .fwsc")
+            when {
+                showUpdate -> Button(onClick = onUpdate, enabled = !updating && !downloading) {
+                    if (updating) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text("Update")
+                }
+                showDownload -> Button(onClick = onDownload, enabled = !downloading && !updating) {
+                    if (downloading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Text("Download")
+                }
             }
         },
         dismissButton = {
