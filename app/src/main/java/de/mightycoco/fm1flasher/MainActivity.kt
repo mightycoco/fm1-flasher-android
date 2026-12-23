@@ -362,7 +362,7 @@ class MainActivity : ComponentActivity() {
                                 )
                                 AppTab.BROWSE -> BrowseScreen(
                                     entries = catalog.filter {
-                                        query.isBlank() || listOf(it.name, it.maker, it.description, it.version, it.tags.joinToString(" "))
+                                        query.isBlank() || listOf(it.name, it.displayName, it.maker, it.description, it.version, it.tags.joinToString(" "))
                                             .any { value -> value.contains(query, ignoreCase = true) }
                                     },
                                     localFiles = localFiles,
@@ -1700,7 +1700,7 @@ private fun FirmwareCard(
                 }
             }
             Column(Modifier.weight(1f).padding(start = 13.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(firmware.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(firmware.displayName.ifBlank { firmware.name }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(firmware.maker, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 if (firmware.description.isNotBlank()) {
                     Text(firmware.description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 2)
@@ -1742,7 +1742,7 @@ private fun FirmwareDetailsDialog(
     openUrl: (String) -> Unit
 ) {
     val displayName = firmware.displayName.ifBlank { firmware.name }
-    val showUpdate = firmware.canDownload && updateAvailable
+    val showUpdate = firmware.canDownload && updateAvailable && !alreadyDownloaded
     val showDownload = showDownloadAction && firmware.canDownload && !alreadyDownloaded && !updateAvailable
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1793,7 +1793,7 @@ private fun FirmwareDetailsDialog(
                     firmware.sha256?.let { "SHA-256: $it" }
                 )
                 if (technicalDetails.isNotEmpty()) {
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text("Technical details", style = MaterialTheme.typography.titleSmall)
                             technicalDetails.forEach { detail ->
@@ -2098,24 +2098,3 @@ private fun SettingsScreen(
         if (appUpdateBusy) LinearLoading()
         if (appUpdateMessage != null) {
             Text(
-                appUpdateMessage,
-                Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-        Text("Firmware files are stored in the app's private storage.", Modifier.padding(horizontal = 20.dp))
-        Text(
-            if (lastUpdated == 0L) "Catalogue has not been downloaded yet."
-            else "Last successful update: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastUpdated))}",
-            Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            "Automatic update when the app opens if the local catalogue is at least 24 hours old. The cached catalogue remains available offline.",
-            Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-        )
-        Button(
-            onClick = onForceRefresh,
-            enabled = !loading,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
