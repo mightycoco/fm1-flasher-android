@@ -1245,10 +1245,7 @@ private fun LibraryScreen(
                             }
                             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 TextButton(onClick = { deleteTarget = file }) { Text("Delete") }
-                                if (matched != null && matched.canDownload &&
-                                    !file.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) &&
-                                    files.none { it.name.equals(expectedFirmwareFileName(matched), ignoreCase = true) }
-                                ) {
+                                if (matched != null && matched.canDownload) {
                                     TextButton(
                                         onClick = { onUpdate(matched) },
                                         enabled = updatingFirmwareId == null && downloadingFirmwareId == null
@@ -1374,7 +1371,7 @@ private fun firmwareIdPrefix(id: String): String {
     val safeId = id.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
     val idHash = java.security.MessageDigest.getInstance("SHA-256")
         .digest(id.toByteArray(Charsets.UTF_8))
-        .take(4).joinToString("") { "%02x".format(it) }
+        .joinToString("") { "%02x".format(it.toInt() and 0xff) }
     return "$safeId-$idHash-"
 }
 
@@ -1389,7 +1386,7 @@ private fun expectedFirmwareFileName(firmware: FirmwareEntry): String {
     val safeVersion = rawVersion.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
     val versionHash = java.security.MessageDigest.getInstance("SHA-256")
         .digest(rawVersion.toByteArray(Charsets.UTF_8))
-        .take(4).joinToString("") { "%02x".format(it) }
+        .take(8).joinToString("") { "%02x".format(it.toInt() and 0xff) }
     return "$safeId-$safeVersion-$versionHash.fwsc"
 }
 
