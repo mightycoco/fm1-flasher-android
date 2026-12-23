@@ -293,7 +293,12 @@ class MainActivity : ComponentActivity() {
                     val snackbarHostState = remember { SnackbarHostState() }
                     LaunchedEffect(catalogMessage, selectedTab) {
                         if (selectedTab == AppTab.LIBRARY) {
-                            catalogMessage?.let { snackbarHostState.showSnackbar(it) }
+                            catalogMessage?.let { message ->
+                                snackbarHostState.showSnackbar(
+                                    message = message,
+                                    actionLabel = if (recentlyUpdatedFirmware != null && message.startsWith("Updated ")) "Details" else null
+                                )
+                            }
                         }
                     }
                     Scaffold(
@@ -1323,7 +1328,7 @@ private fun LibraryScreen(
                                 }
                             }
                             Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                Text(matched?.name ?: file.nameWithoutExtension, fontWeight = FontWeight.SemiBold)
+                                Text(matched?.let { it.displayName.ifBlank { it.name } } ?: file.nameWithoutExtension, fontWeight = FontWeight.SemiBold)
                                 if (matched != null) Text(
                                     listOfNotNull(matched.maker, matched.version.takeIf(String::isNotBlank)?.let { "v$it" }).joinToString(" · "),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall
@@ -1779,11 +1784,15 @@ private fun FirmwareDetailsDialog(
                     Text(firmware.tags.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
                 }
                 firmware.device?.let { Text("Device: $it", style = MaterialTheme.typography.bodyMedium) }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    firmware.videoUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Watch video ↗") } }
-                    firmware.playUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Play ↗") } }
-                    firmware.editorUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Editor ↗") } }
-                    firmware.cheatUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Cheat sheet ↗") } }
+                Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        firmware.videoUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Watch video ↗") } }
+                        firmware.playUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Play ↗") } }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        firmware.editorUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Editor ↗") } }
+                        firmware.cheatUrl?.let { TextButton(onClick = { openUrl(it) }) { Text("Cheat sheet ↗") } }
+                    }
                 }
                 val technicalDetails = listOfNotNull(
                     firmware.identity?.let { "Device identity: $it" },
