@@ -1094,6 +1094,10 @@ class MainActivity : ComponentActivity() {
                             flashMessage = "Could not request USB permission: ${it.message ?: "unknown error"}."
                         }
                 }
+            } else if (manualFlashWorkflow) {
+                flashPreparing = false
+                stagedFile.delete()
+                flashMessage = "Manual workflow is enabled. Connect the FM-1, enter Download Mode, then flash."
             } else {
                 startAutomaticFlash(stagedFile)
             }
@@ -2080,7 +2084,8 @@ private fun DeviceScreen(
     onFlashFirmware: (File) -> Unit
 ) {
     val deviceFound = flashDeviceAvailable || devices.isNotEmpty()
-    val readyToFlash = deviceFound && !flashRunning && !usbPermissionPending
+    val readyToFlash = (if (manualFlashWorkflow) flashDeviceAvailable else deviceFound) &&
+        !flashRunning && !usbPermissionPending
 
     LazyColumn(
         Modifier.fillMaxSize(),
