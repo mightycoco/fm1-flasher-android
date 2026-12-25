@@ -314,9 +314,12 @@ internal class UsbFlashBackup(
                 ((online[3].toLong() and 0xFF) shl 8) or
                 ((online[4].toLong() and 0xFF) shl 16) or
                 ((online[5].toLong() and 0xFF) shl 24)
-            check(flashId in SUPPORTED_FLASH_IDS) {
-                "Unsupported flash ID 0x" + flashId.toString(16).uppercase() + "; no flash data was read."
+            val chipDescription = flashChipDescription(flashId)
+            if (flashId !in SUPPORTED_FLASH_IDS) {
+                onProgress("$chipDescription · unsupported; refusing to read or write flash data.")
+                error("Unsupported $chipDescription; no flash data was read or written.")
             }
+            onProgress(chipDescription)
 
         return FlashHardwareIdentity(vendor, product, flashId, chipKey, activeVersion)
     }
