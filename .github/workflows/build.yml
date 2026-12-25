@@ -61,6 +61,10 @@ jobs:
           echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/fm1-flasher-signing.jks" >> "$GITHUB_ENV"
 
       - name: Run unit tests
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle --no-daemon testDebugUnitTest
 
       - name: Build debug APK
