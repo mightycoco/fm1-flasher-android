@@ -2322,7 +2322,15 @@ private fun SettingsScreen(
 ) {
     var showAbout by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        if (showAbout) {
+        AnimatedContent(
+            targetState = showAbout,
+            transitionSpec = {
+                (slideInHorizontally(tween(260)) { it / 14 } + fadeIn(tween(220)))
+                    .togetherWith(slideOutHorizontally(tween(200)) { -it / 18 } + fadeOut(tween(160)))
+            },
+            label = "settings about transition"
+        ) { about ->
+        if (about) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -2459,6 +2467,7 @@ private fun SettingsScreen(
                 }
             }
             Spacer(Modifier.height(16.dp))
+            }
         }
     }
 }
