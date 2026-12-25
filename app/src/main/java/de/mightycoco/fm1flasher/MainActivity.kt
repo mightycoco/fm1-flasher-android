@@ -101,7 +101,9 @@ import coil.request.ImageRequest
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1342,7 +1344,7 @@ class MainActivity : ComponentActivity() {
         flashRunning = true
         flashMessage = "Preparing a verified recovery backup…"
         val autoRestart = !manualFlashWorkflow
-        lifecycleScope.launch {
+        FLASH_SCOPE.launch {
             withContext(NonCancellable) {
                 val result = try {
                     withContext(Dispatchers.IO) {
@@ -1604,6 +1606,7 @@ class MainActivity : ComponentActivity() {
         // A process-wide lock prevents a recreated Activity from interleaving commands.
         val USB_OPERATION_LOCK = Any()
         val FLASH_OPERATION_ACTIVE = AtomicBoolean(false)
+        val FLASH_SCOPE = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         const val USB_PERMISSION_TOKEN_EXTRA = "de.mightycoco.fm1flasher.extra.USB_PERMISSION_TOKEN"
     }
 }
