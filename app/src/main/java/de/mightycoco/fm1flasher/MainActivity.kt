@@ -22,7 +22,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -339,6 +347,11 @@ class MainActivity : ComponentActivity() {
                         bottomBar = {
                             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
                                 AppTab.entries.forEach { tab ->
+                                    val iconSize by animateDpAsState(
+                                        targetValue = if (selectedTab == tab) 26.dp else 23.dp,
+                                        animationSpec = tween(180),
+                                        label = "navigation icon size"
+                                    )
                                     NavigationBarItem(
                                         selected = selectedTab == tab,
                                         enabled = (!flashRunning && !flashPreparing && !usbPermissionPending) || tab == AppTab.DEVICE,
@@ -353,7 +366,8 @@ class MainActivity : ComponentActivity() {
                                                     AppTab.DEVICE -> Icons.Filled.Usb
                                                     AppTab.SETTINGS -> Icons.Filled.Settings
                                                 },
-                                                contentDescription = null
+                                                contentDescription = null,
+                                                modifier = Modifier.size(iconSize)
                                             )
                                         },
                                         label = { Text(tab.label) }
@@ -362,8 +376,20 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     ) { padding ->
-                        Column(Modifier.fillMaxSize().padding(padding)) {
-                            when (selectedTab) {
+                        AnimatedContent(
+                            targetState = selectedTab,
+                            modifier = Modifier.fillMaxSize().padding(padding),
+                            transitionSpec = {
+                                val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                                (slideInHorizontally(tween(280)) { it * direction / 10 } +
+                                    fadeIn(tween(220))).togetherWith(
+                                    slideOutHorizontally(tween(220)) { -it * direction / 12 } +
+                                        fadeOut(tween(160))
+                                )
+                            },
+                            label = "main screen navigation"
+                        ) { tab ->
+                            when (tab) {
                                 AppTab.LIBRARY -> LibraryScreen(
                                     files = localFiles,
                                     filesRevision = localFilesRevision,
@@ -2101,7 +2127,7 @@ private fun DeviceScreen(
         item { ScreenHeader("Device", "FM-1 USB") }
         item {
             Card(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp).animateContentSize(tween(220)),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 Column(
@@ -2443,7 +2469,7 @@ private fun SettingsInfoCard(
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
     Card(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).animateContentSize(tween(220)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         shape = RoundedCornerShape(20.dp)
     ) {
