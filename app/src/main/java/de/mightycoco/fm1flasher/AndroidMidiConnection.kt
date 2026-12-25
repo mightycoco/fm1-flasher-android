@@ -91,7 +91,7 @@ class AndroidMidiConnection private constructor(
                 error("Could not open the first MIDI input/output port pair.")
             }
 
-            val incoming = Channel<ByteArray>(Channel.UNLIMITED)
+            val incoming = Channel<ByteArray>(capacity = 32)
             val assembler = ByteArrayOutputStream()
             val receiver = object : MidiReceiver(64 * 1024) {
                 override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
