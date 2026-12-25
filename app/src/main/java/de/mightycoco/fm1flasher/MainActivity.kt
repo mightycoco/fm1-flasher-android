@@ -2529,7 +2529,8 @@ private fun SettingsScreen(
         Modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
-        val expanded = maxWidth >= 720.dp
+        val availableWidth = maxWidth
+        val expanded = availableWidth >= 720.dp
         val detail = if (expanded) selectedPage ?: SettingsPage.Flashing else selectedPage
         val showBack = !expanded && detail != null
         val goBack = { selectedPage = null }
@@ -2556,7 +2557,7 @@ private fun SettingsScreen(
                     SettingsCategories(
                         selected = detail ?: SettingsPage.Flashing,
                         onSelect = { selectedPage = it },
-                        modifier = Modifier.width((maxWidth * .34f).coerceAtMost(320.dp))
+                        modifier = Modifier.width((availableWidth * .34f).coerceAtMost(320.dp))
                     )
                 }
                 androidx.compose.foundation.layout.Box(
