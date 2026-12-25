@@ -37,12 +37,12 @@ class AndroidMidiConnection private constructor(
 
     suspend fun requestIdentity(): String? {
         repeat(3) {
+            while (identityReplies.tryReceive().isSuccess) { }
             send(MidiProtocol.frame(MidiProtocol.IDENTITY))
             val deadline = SystemClock.elapsedRealtime() + 1_500L
             while (true) {
                 val remaining = deadline - SystemClock.elapsedRealtime()
                 if (remaining <= 0) break
-                while (identityReplies.tryReceive().isSuccess) { }
                 val identity = withTimeoutOrNull(remaining) { identityReplies.receive() } ?: break
                 return identity
             }
