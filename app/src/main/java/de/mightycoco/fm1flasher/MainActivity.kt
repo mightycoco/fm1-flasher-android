@@ -454,6 +454,7 @@ class MainActivity : ComponentActivity() {
                                 )
                                 AppTab.DEVICE -> DeviceScreen(
                                     devices = midiDevices,
+                                    usbDevice = usbFlashDevice,
                                     status = midiStatus,
                                     connectedId = connectedDeviceId,
                                     identity = connectedIdentity,
@@ -461,7 +462,7 @@ class MainActivity : ComponentActivity() {
                                     manualFlashWorkflow = manualFlashWorkflow,
                                     flashDeviceAvailable = usbFlashDevice != null,
                                     firmwareFiles = localFiles,
-                                    flashRunning = flashRunning || flashPreparing,
+                                    flashRunning = flashRunning || flashPreparing || backupRunning,
                                     flashMessage = flashMessage,
                                     flashMapSnapshot = flashMapSnapshot,
                                     usbPermissionPending = usbPermissionPending,
@@ -973,7 +974,8 @@ class MainActivity : ComponentActivity() {
             if (!isCurrentUsbDevice(device)) return@launch
             result.onSuccess {
                 flashMapSnapshot = it
-                flashMessage = "Memory map read and verified."
+                restartAvailable = true
+                flashMessage = "Memory map read and verified. You can reset the FM-1 to leave download mode without flashing."
             }.onFailure {
                 flashMapSnapshot = null
                 flashMessage = "Could not read memory map: ${it.message ?: "unknown error"}"
@@ -982,7 +984,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun restartFlashDevice() {
-        if (!restartAvailable || flashRunning || flashPreparing || usbPermissionPending) return
+        if (!restartAvailable || flashRunning || flashPreparing || backupRunning || usbPermissionPending) return
         val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
         val device = UsbMassStorageTransport.findDevice(manager) ?: run {
             usbFlashDevice = null
@@ -1205,12 +1207,18 @@ class MainActivity : ComponentActivity() {
                 var link = midiConnection
                 var identity = connectedIdentity
                 var expectedUsbSerial = connectedUsbSerial
+                val initialDownloadDeviceCount = manager.deviceList.values.count {
+                    it.vendorId == DOWNLOAD_MODE_VENDOR_ID && it.productId == DOWNLOAD_MODE_PRODUCT_ID
+                }
+                var midiCandidateCount = midiDevices.size
+                var seriallessMatchAllowed = false
                 if (link == null || identity.isNullOrBlank()) {
                     refreshMidiDevices()
                     val candidates = midiDevices.ifEmpty {
                         (getSystemService(MIDI_SERVICE) as? MidiManager)?.devices?.toList().orEmpty()
                     }
-                    var matched: Triple<MidiDeviceInfo, AndroidMidiConnection, String>? = null
+                    midiCandidateCount = candidates.size
+                    var matched: Triple<MidiDeviceInfo, AndroidMidiConnection, String?>? = null
                     for (candidate in candidates) {
                         val candidateLink = runCatching {
                             AndroidMidiConnection.open(this@MainActivity, candidate)
@@ -1223,11 +1231,6 @@ class MainActivity : ComponentActivity() {
                         ) {
                             val candidateSerial = candidate.properties.getString(MidiDeviceInfo.PROPERTY_SERIAL_NUMBER)
                                 ?.trim()?.takeIf { it.isNotEmpty() }
-                            if (candidateSerial == null) {
-                                candidateLink.close()
-                                matched?.second?.close()
-                                error("Android did not expose a USB serial number for the identified FM-1. Automatic flashing is disabled because the download-mode device cannot be matched safely.")
-                            }
                             if (matched != null) {
                                 candidateLink.close()
                                 matched.second.close()
@@ -1242,6 +1245,8 @@ class MainActivity : ComponentActivity() {
                     val selected = matched ?: error("No identifiable FM-1 MIDI device was found.")
                     link = selected.second
                     expectedUsbSerial = selected.third
+                    seriallessMatchAllowed = selected.third == null &&
+                        midiCandidateCount == 1 && initialDownloadDeviceCount == 0
                     midiConnection?.close()
                     midiConnection = link
                     connectedDeviceId = selected.first.id
@@ -1252,7 +1257,13 @@ class MainActivity : ComponentActivity() {
                     identity?.startsWith("MiniFM", true) == true
                 ) { "The connected MIDI device is not an identified FM-1." }
                 val verifiedSerial = expectedUsbSerial?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: error("Android did not expose a USB serial number for this FM-1. Automatic flashing is disabled because the download-mode device cannot be matched safely.")
+                if (verifiedSerial == null) {
+                    seriallessMatchAllowed = seriallessMatchAllowed ||
+                        (midiCandidateCount == 1 && initialDownloadDeviceCount == 0)
+                    check(seriallessMatchAllowed) {
+                        "Android did not expose a USB serial number. Serial-free matching is allowed only when exactly one FM-1 MIDI device is present and no download-mode device was already connected."
+                    }
+                }
                 midiStatus = "Entering download mode…"
                 flashMessage = "Requesting FM-1 download mode…"
                 withContext(Dispatchers.IO) { requireNotNull(link).requestDownloadMode() }
@@ -1265,9 +1276,24 @@ class MainActivity : ComponentActivity() {
                 val downloadDevice = detected ?: error(
                     "The FM-1 did not appear in download mode. No flash data was written."
                 )
-                if (manager.hasPermission(downloadDevice)) {
-                    check(usbSerialMatches(downloadDevice, verifiedSerial)) {
-                        "The download-mode USB serial number does not match the FM-1 identified over MIDI. No firmware was written."
+                val matchingDownloadDevices = manager.deviceList.values.count {
+                    it.vendorId == DOWNLOAD_MODE_VENDOR_ID && it.productId == DOWNLOAD_MODE_PRODUCT_ID
+                }
+                if (verifiedSerial != null) {
+                    if (manager.hasPermission(downloadDevice)) {
+                        check(usbSerialMatches(downloadDevice, verifiedSerial)) {
+                            "The download-mode USB serial number does not match the FM-1 identified over MIDI. No firmware was written."
+                        }
+                    }
+                } else {
+                    check(initialDownloadDeviceCount == 0 && matchingDownloadDevices == 1 &&
+                        DeviceIdentityMatcher.canMatchWithoutSerial(
+                            midiCandidateCount = midiCandidateCount,
+                            initialDownloadDeviceCount = initialDownloadDeviceCount,
+                            detectedDownloadDeviceCount = matchingDownloadDevices
+                        )
+                    ) {
+                        "Could not safely associate the MIDI and download-mode devices. Connect only one FM-1 and retry. No firmware was written."
                     }
                 }
                 disconnectMidi()
@@ -2283,6 +2309,7 @@ private fun FirmwareDetailsDialog(
 @Composable
 private fun DeviceScreen(
     devices: List<MidiDeviceInfo>,
+    usbDevice: UsbDevice?,
     status: String,
     connectedId: Int?,
     identity: String?,
@@ -2358,6 +2385,15 @@ private fun DeviceScreen(
                     if (usbPermissionPending) {
                         Text("Waiting for Android USB permission…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
+                    if (usbDevice != null) {
+                        Text(
+                            "USB " + usbDevice.vendorId.toString(16).uppercase().padStart(4, '0') +
+                                ":" + usbDevice.productId.toString(16).uppercase().padStart(4, '0') +
+                                " · " + usbDevice.deviceName,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
         }
@@ -2372,7 +2408,7 @@ private fun DeviceScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text("Manual connection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        if (devices.isEmpty()) {
+                        if (devices.isEmpty() && !flashDeviceAvailable) {
                             Text("No MIDI devices detected. Connect the FM-1 with a USB data cable.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall)
@@ -2426,8 +2462,26 @@ private fun DeviceScreen(
                 }
             }
         }
-        if (restartAvailable) {
-            item { Button(onClick = onRestartDevice, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), enabled = !flashRunning && !usbPermissionPending) { Text("Restart FM-1") } }
+        if (restartAvailable && flashDeviceAvailable) {
+            item {
+                var confirmReset by remember { mutableStateOf(false) }
+                OutlinedButton(
+                    onClick = { confirmReset = true },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    enabled = !flashRunning && !usbPermissionPending
+                ) { Text("Reset device") }
+                if (confirmReset) {
+                    AlertDialog(
+                        onDismissRequest = { confirmReset = false },
+                        title = { Text("Reset FM-1?") },
+                        text = { Text("The FM-1 will leave download mode and restart the currently installed firmware. No firmware will be flashed.") },
+                        confirmButton = {
+                            Button(onClick = { confirmReset = false; onRestartDevice() }) { Text("Reset device") }
+                        },
+                        dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } }
+                    )
+                }
+            }
         }
         if (flashMapSnapshot != null) {
             item { FlashMapPanel(flashMapSnapshot) }
