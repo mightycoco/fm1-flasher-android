@@ -245,7 +245,7 @@ class MainActivity : ComponentActivity() {
                 current.deviceName == device.deviceName && current.deviceId == device.deviceId &&
                 expectedName == device.deviceName && expectedId == device.deviceId
             if (granted && stillCurrent) {
-                if (firmwareFile != null) runFirmwareFlash(device!!, firmwareFile)
+                if (firmwareFile != null) runFirmwareFlash(device!!, firmwareFile, operationAlreadyClaimed = FLASH_OPERATION_ACTIVE.get())
                 else if (wasInspection) runFlashMapInspection(device!!)
                 else if (wasBackup) runFlashBackup(device!!)
             } else {
@@ -1255,8 +1255,12 @@ class MainActivity : ComponentActivity() {
                             pendingFirmwareFlash = null
                             pendingUsbDeviceName = null
                             pendingUsbDeviceId = null
+                            pendingUsbPermissionToken = null
                             usbPermissionPending = false
+                            FLASH_OPERATION_ACTIVE.set(false)
                             file.delete()
+                            FLASH_OPERATION_ACTIVE.set(false)
+                            pendingUsbPermissionToken = null
                             flashMessage = "Could not request USB permission: ${it.message ?: "unknown error"}."
                         }
                 }
@@ -1504,7 +1508,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        disconnectMidi()
+        if (!FLASH_OPERATION_ACTIVE.get()) disconnectMidi()
         runCatching { unregisterReceiver(usbPermissionReceiver) }
         runCatching { unregisterReceiver(usbStateReceiver) }
         (getSystemService(MIDI_SERVICE) as? MidiManager)?.unregisterDeviceCallback(midiCallback)
