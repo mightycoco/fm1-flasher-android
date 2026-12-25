@@ -99,6 +99,7 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1176,11 +1177,16 @@ class MainActivity : ComponentActivity() {
                         if (candidateIdentity?.startsWith("FM-1", true) == true ||
                             candidateIdentity?.startsWith("MiniFM", true) == true
                         ) {
+                            if (matched != null) {
+                                candidateLink.close()
+                                matched.second.close()
+                                error("More than one FM-1 MIDI device is connected. Disconnect the others before flashing.")
+                            }
                             matched = candidate to candidateLink
                             identity = candidateIdentity
-                            break
+                        } else {
+                            candidateLink.close()
                         }
-                        candidateLink.close()
                     }
                     val selected = matched ?: error("No identifiable FM-1 MIDI device was found.")
                     link = selected.second
@@ -1262,41 +1268,60 @@ class MainActivity : ComponentActivity() {
         }
         flashRunning = true
         flashMessage = "Preparing a verified recovery backup…"
+        val autoRestart = !manualFlashWorkflow
         lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    synchronized(USB_OPERATION_LOCK) {
-                        UsbFlashBackup(
-                            manager,
-                            device,
-                            File(filesDir, "backups"),
-                            onProgress = { progress -> runOnUiThread { flashMessage = progress } },
-                            onBackupSaved = { saved -> runOnUiThread { backupResult = saved } },
-                            onFlashMap = { snapshot ->
-                                runOnUiThread {
-                                    if (isCurrentUsbDevice(device)) flashMapSnapshot = snapshot
+            val result = withContext(NonCancellable + Dispatchers.IO) {
+                try {
+                    runCatching {
+                        synchronized(USB_OPERATION_LOCK) {
+                            val flasher = UsbFlashBackup(
+                                manager,
+                                device,
+                                File(filesDir, "backups"),
+                                onProgress = { progress -> runOnUiThread { flashMessage = progress } },
+                                onBackupSaved = { saved -> runOnUiThread { backupResult = saved } },
+                                onFlashMap = { snapshot ->
+                                    runOnUiThread {
+                                        if (isCurrentUsbDevice(device)) flashMapSnapshot = snapshot
+                                    }
                                 }
-                            }
-                        ).flashFirmware(file)
+                            )
+                            val flashed = flasher.flashFirmware(file)
+                            val restarted = if (autoRestart) {
+                                runCatching {
+                                    check(UsbMassStorageTransport.findDevice(manager)?.let {
+                                        it.deviceName == device.deviceName && it.deviceId == device.deviceId
+                                    } == true) { "FM-1 disconnected after verification; automatic restart was not sent." }
+                                    flasher.restartDevice()
+                                }
+                            } else null
+                            flashed to restarted
+                        }
                     }
+                } finally {
+                    file.delete()
                 }
             }
-            file.delete()
             flashRunning = false
-            if (!isCurrentUsbDevice(device)) {
-                restartAvailable = false
-                flashMapSnapshot = null
-                return@launch
-            }
-            result.onSuccess {
-                backupResult = it.backup
-                restartAvailable = true
-                flashMessage = "Installed ${it.packageIdentity}; ${it.sectorsWritten} sectors verified. " +
-                    "Recovery backup: ${it.backup.dumpFile.name}." +
-                    if (manualFlashWorkflow) " Restart the device when ready." else " Restarting automatically…"
+            result.onSuccess { (flashed, restarted) ->
+                backupResult = flashed.backup
                 refreshLocalFiles()
-                if (!manualFlashWorkflow) restartFlashDevice()
+                if (autoRestart && restarted?.isSuccess == true) {
+                    restartAvailable = false
+                    usbFlashDevice = null
+                    flashMapSnapshot = null
+                    midiStatus = "Restart command sent. Waiting for the FM-1 to return in normal mode."
+                    flashMessage = "Installed ${flashed.packageIdentity}; ${flashed.sectorsWritten} sectors verified. " +
+                        "Recovery backup: ${flashed.backup.dumpFile.name}. Restart command sent."
+                } else {
+                    restartAvailable = true
+                    flashMessage = "Installed ${flashed.packageIdentity}; ${flashed.sectorsWritten} sectors verified. " +
+                        "Recovery backup: ${flashed.backup.dumpFile.name}." +
+                        if (autoRestart) " Automatic restart failed: ${restarted?.exceptionOrNull()?.message ?: "unknown error"}. You can restart manually."
+                        else " Restart the device when ready."
+                }
             }.onFailure {
+                restartAvailable = false
                 flashMessage = "Firmware flash stopped: ${it.message ?: "unknown error"}. " +
                     "If writing had begun, keep the bootloader recovery path available."
             }
@@ -2128,7 +2153,9 @@ private fun DeviceScreen(
     onRestartDevice: () -> Unit,
     onFlashFirmware: (File) -> Unit
 ) {
-    val deviceFound = flashDeviceAvailable || devices.isNotEmpty()
+    val identifiedFm1 = identity?.startsWith("FM-1", true) == true ||
+        identity?.startsWith("MiniFM", true) == true
+    val deviceFound = flashDeviceAvailable || identifiedFm1
     val readyToFlash = (if (manualFlashWorkflow) flashDeviceAvailable else deviceFound) &&
         !flashRunning && !usbPermissionPending
 
