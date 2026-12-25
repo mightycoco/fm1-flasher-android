@@ -1086,7 +1086,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestFirmwareFlash(file: File) {
-        if (backupRunning || flashRunning || flashPreparing || usbPermissionPending) {
+        if (backupRunning || flashRunning || flashPreparing || usbPermissionPending || FLASH_OPERATION_ACTIVE.get()) {
             flashMessage = "Another USB backup or firmware operation is already in progress."
             return
         }
@@ -1191,6 +1191,7 @@ class MainActivity : ComponentActivity() {
         }
         flashPreparing = true
         if (!FLASH_OPERATION_ACTIVE.compareAndSet(false, true)) {
+            file.delete()
             flashPreparing = false
             flashMessage = "A firmware operation is already in progress."
             return
@@ -1326,6 +1327,7 @@ class MainActivity : ComponentActivity() {
 
     private fun runFirmwareFlash(device: UsbDevice, file: File, operationAlreadyClaimed: Boolean = false) {
         if (!operationAlreadyClaimed && !FLASH_OPERATION_ACTIVE.compareAndSet(false, true)) {
+            file.delete()
             flashMessage = "A firmware operation is already in progress."
             return
         }
@@ -2481,7 +2483,12 @@ private fun DeviceScreen(
                             enabled = readyToFlash,
                             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
                         ) {
-                            Text(if (flashRunning) "Flashing…" else if (usbPermissionPending) "Waiting…" else "Flash")
+                            Text(
+                                if (flashRunning) "Flashing…"
+                                else if (usbPermissionPending) "Waiting…"
+                                else if (!manualFlashWorkflow && !identifiedFm1 && !flashDeviceAvailable && midiCandidateAvailable) "Identify & flash"
+                                else "Flash"
+                            )
                         }
                     }
                 }
