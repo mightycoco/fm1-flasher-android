@@ -399,9 +399,6 @@ class MainActivity : ComponentActivity() {
                                 AppTab.DEVICE -> DeviceScreen(
                                     devices = midiDevices,
                                     status = midiStatus,
-                                    connectedId = connectedDeviceId,
-                                    identity = connectedIdentity,
-                                    checkingDownloadMode = downloadModeChecking,
                                     flashDeviceAvailable = usbFlashDevice != null,
                                     firmwareFiles = localFiles,
                                     flashRunning = flashRunning || flashPreparing,
@@ -414,12 +411,6 @@ class MainActivity : ComponentActivity() {
                                         refreshUsbFlashDevice()
                                         requestFlashMapInspection()
                                     },
-                                    onConnect = { flashMapSnapshot = null; connectToDevice(it) },
-                                    onDisconnect = { flashMapSnapshot = null; disconnectMidi() },
-                                    onDisconnectFlash = { disconnectFlashDevice() },
-                                    onRequestDownloadMode = { requestDownloadMode() },
-                                    restartAvailable = restartAvailable,
-                                    onRestartDevice = { restartFlashDevice() },
                                     onFlashFirmware = {
                                         flashMessage = null
                                         flashMapSnapshot = null
@@ -2032,32 +2023,15 @@ private fun FirmwareDetailsDialog(
 private fun DeviceScreen(
     devices: List<MidiDeviceInfo>,
     status: String,
-    connectedId: Int?,
-    identity: String?,
-    checkingDownloadMode: Boolean,
     flashDeviceAvailable: Boolean,
     firmwareFiles: List<File>,
     flashRunning: Boolean,
     flashMessage: String?,
     flashMapSnapshot: FlashMapSnapshot?,
     usbPermissionPending: Boolean,
-    restartAvailable: Boolean,
     onScan: () -> Unit,
-    onConnect: (MidiDeviceInfo) -> Unit,
-    onDisconnect: () -> Unit,
-    onDisconnectFlash: () -> Unit,
-    onRequestDownloadMode: () -> Unit,
-    onRestartDevice: () -> Unit,
     onFlashFirmware: (File) -> Unit
 ) {
-    var deviceMenuExpanded by remember { mutableStateOf(false) }
-    var selectedDeviceId by remember(connectedId) { mutableStateOf<Int?>(connectedId) }
-    val selectedDevice = devices.firstOrNull { it.id == connectedId }
-        ?: devices.firstOrNull { it.id == selectedDeviceId }
-        ?: devices.firstOrNull()
-    val identifiedFmDevice = connectedId != null && identity?.let {
-        it.startsWith("FM-1", true) || it.startsWith("MiniFM", true)
-    } == true
     val deviceFound = flashDeviceAvailable || devices.isNotEmpty()
     val readyToFlash = deviceFound && !flashRunning && !usbPermissionPending
 
@@ -2085,8 +2059,8 @@ private fun DeviceScreen(
                         )
                         Text(
                             when {
-                                flashDeviceAvailable -> "Download mode"
-                                deviceFound -> if (flashDeviceAvailable) "Download mode detected" else "FM-1 detected"
+                                flashDeviceAvailable -> "Download mode detected"
+                                deviceFound -> "FM-1 detected"
                                 else -> "No device detected"
                             },
                             Modifier.padding(start = 8.dp),
@@ -2102,9 +2076,7 @@ private fun DeviceScreen(
                         status.contains("no identity", true) ||
                         status.contains("no download-mode", true) ||
                         status.contains("not open", true)
-                    if (status.isNotBlank() && !flashDeviceAvailable &&
-                        (connectedId == null || checkingDownloadMode || statusNeedsAttention)
-                    ) {
+                    if (status.isNotBlank() && !flashDeviceAvailable && statusNeedsAttention) {
                         Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                     if (usbPermissionPending) {
