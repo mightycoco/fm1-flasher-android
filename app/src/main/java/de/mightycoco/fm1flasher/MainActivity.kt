@@ -1288,7 +1288,7 @@ class MainActivity : ComponentActivity() {
         }
         if (backupRunning || flashRunning || flashPreparing || !isCurrentUsbDevice(device)) {
             file.delete()
-            if (operationAlreadyClaimed) FLASH_OPERATION_ACTIVE.set(false)
+            FLASH_OPERATION_ACTIVE.set(false)
             flashMessage = "Another USB backup or firmware operation is already in progress."
             return
         }
