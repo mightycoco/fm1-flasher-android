@@ -23,7 +23,7 @@ class AndroidMidiConnection private constructor(
     private val inputPort: MidiInputPort,
     private val outputPort: MidiOutputPort,
     private val receiver: MidiReceiver,
-    private val incoming: Channel<ByteArray>
+    private val identityReplies: Channel<String>
 ) : Closeable {
 
     fun send(message: ByteArray) {
@@ -42,11 +42,9 @@ class AndroidMidiConnection private constructor(
             while (true) {
                 val remaining = deadline - SystemClock.elapsedRealtime()
                 if (remaining <= 0) break
-                val raw = withTimeoutOrNull(remaining) { incoming.receive() } ?: break
-                val parsed = MidiProtocol.parse(raw) ?: continue
-                if (parsed.command == MidiProtocol.IDENTITY && parsed.body.isNotEmpty()) {
-                    return MidiProtocol.identity(parsed.body)
-                }
+                while (identityReplies.tryReceive().isSuccess) { }
+                val identity = withTimeoutOrNull(remaining) { identityReplies.receive() } ?: break
+                return identity
             }
         }
         return null
@@ -57,7 +55,7 @@ class AndroidMidiConnection private constructor(
         runCatching { inputPort.close() }
         runCatching { outputPort.close() }
         runCatching { device.close() }
-        incoming.close()
+        identityReplies.close()
     }
 
     companion object {
@@ -91,7 +89,7 @@ class AndroidMidiConnection private constructor(
                 error("Could not open the first MIDI input/output port pair.")
             }
 
-            val incoming = Channel<ByteArray>(capacity = 32)
+            val identityReplies = Channel<String>(capacity = Channel.CONFLATED)
             val assembler = ByteArrayOutputStream()
             val receiver = object : MidiReceiver(64 * 1024) {
                 override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
@@ -100,7 +98,8 @@ class AndroidMidiConnection private constructor(
                         if (value == 0xF0.toByte()) assembler.reset()
                         if (assembler.size() < 64 * 1024) assembler.write(value.toInt())
                         if (value == 0xF7.toByte()) {
-                            incoming.trySend(assembler.toByteArray())
+                            val parsed = MidiProtocol.parse(assembler.toByteArray())
+                            if (parsed?.command == MidiProtocol.IDENTITY && parsed.body.isNotEmpty()) identityReplies.trySend(MidiProtocol.identity(parsed.body))
                             assembler.reset()
                         }
                     }
@@ -113,10 +112,10 @@ class AndroidMidiConnection private constructor(
                 input.close()
                 output.close()
                 device.close()
-                incoming.close()
+                identityReplies.close()
                 throw failure
             }
-            return AndroidMidiConnection(device, input, output, receiver, incoming)
+            return AndroidMidiConnection(device, input, output, receiver, identityReplies)
         }
     }
 }
