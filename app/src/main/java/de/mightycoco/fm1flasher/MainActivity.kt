@@ -131,6 +131,7 @@ class MainActivity : ComponentActivity() {
     private var appUpdateMessage by mutableStateOf<String?>(null)
     private var selectedTab by mutableStateOf(AppTab.LIBRARY)
     private var manualFlashWorkflow by mutableStateOf(false)
+    private var autoDetectUsb by mutableStateOf(true)
     private var query by mutableStateOf("")
     private var selectedFirmware by mutableStateOf<FirmwareEntry?>(null)
     private var selectedFirmwareFromLibrary by mutableStateOf(false)
@@ -203,7 +204,10 @@ class MainActivity : ComponentActivity() {
                     delay(350)
                     if (appDisconnectedDeviceName == device.deviceName) return@launch
                     refreshUsbFlashDevice()
-                    if (usbFlashDevice != null) requestFlashMapInspection()
+                    if (autoDetectUsb && usbFlashDevice != null) {
+                        selectedTab = AppTab.DEVICE
+                        requestFlashMapInspection()
+                    }
                 }
             }
         }
@@ -276,8 +280,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        manualFlashWorkflow = getSharedPreferences("fm1_settings", MODE_PRIVATE)
-            .getBoolean("manual_flash_workflow", false)
+        val settings = getSharedPreferences("fm1_settings", MODE_PRIVATE)
+        manualFlashWorkflow = settings.getBoolean("manual_flash_workflow", false)
+        autoDetectUsb = settings.getBoolean("auto_detect_usb", true)
         pendingFlashInspection = savedInstanceState?.getBoolean("pending_flash_inspection") ?: false
         pendingFlashBackup = savedInstanceState?.getBoolean("pending_flash_backup") ?: false
         pendingFirmwareFlash = savedInstanceState?.getString("pending_firmware_flash")
@@ -293,6 +298,7 @@ class MainActivity : ComponentActivity() {
         (getSystemService(MIDI_SERVICE) as? MidiManager)?.registerDeviceCallback(midiCallback, null)
         refreshMidiDevices()
         refreshUsbFlashDevice()
+        if (autoDetectUsb && usbFlashDevice != null) selectedTab = AppTab.DEVICE
         val usbFilter = IntentFilter(usbPermissionAction)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbPermissionReceiver, usbFilter, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(usbPermissionReceiver, usbFilter)
@@ -460,6 +466,13 @@ class MainActivity : ComponentActivity() {
                                     }
                                 )
                                 AppTab.SETTINGS -> SettingsScreen(
+                                    autoDetectUsb = autoDetectUsb,
+                                    onAutoDetectUsbChange = { enabled ->
+                                        autoDetectUsb = enabled
+                                        getSharedPreferences("fm1_settings", MODE_PRIVATE).edit()
+                                            .putBoolean("auto_detect_usb", enabled)
+                                            .apply()
+                                    },
                                     manualFlashWorkflow = manualFlashWorkflow,
                                     onManualFlashWorkflowChange = { enabled ->
                                         manualFlashWorkflow = enabled
@@ -1394,7 +1407,7 @@ class MainActivity : ComponentActivity() {
         refreshMidiDevices()
         refreshUsbFlashDevice()
         val device = usbFlashDevice
-        if (device != null && appDisconnectedDeviceName != device.deviceName &&
+        if (autoDetectUsb && device != null && appDisconnectedDeviceName != device.deviceName &&
             flashMapSnapshot == null && !flashRunning && !flashPreparing && !backupRunning &&
             !usbPermissionPending
         ) requestFlashMapInspection()
@@ -2305,6 +2318,8 @@ private fun DeviceScreen(
 
 @Composable
 private fun SettingsScreen(
+    autoDetectUsb: Boolean,
+    onAutoDetectUsbChange: (Boolean) -> Unit,
     manualFlashWorkflow: Boolean,
     onManualFlashWorkflowChange: (Boolean) -> Unit,
     lastUpdated: Long,
@@ -2386,6 +2401,20 @@ private fun SettingsScreen(
         } else {
             ScreenHeader("Settings", "Application and firmware catalogue")
             SettingsInfoCard("Flashing workflow") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Auto-detect FM-1 via USB", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Switch to Device and read the flash sector map when an FM-1 is connected. No firmware is written.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = autoDetectUsb, onCheckedChange = onAutoDetectUsbChange)
+                }
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
