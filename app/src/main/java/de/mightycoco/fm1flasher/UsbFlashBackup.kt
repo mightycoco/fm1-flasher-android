@@ -81,7 +81,7 @@ internal class UsbFlashBackup(
             val hardware = prepareLoader(usb)
             val flash = readVerifiedFlash(usb)
             return FlashMapSnapshot(
-                chipName = "FM-1 flash",
+                chipName = flashChipDescription(hardware.flashId),
                 capacityBytes = FLASH_SIZE.toLong(),
                 sectorSizeBytes = FirmwareFlashPlan.SECTOR_SIZE,
                 sectors = FirmwareFlashPlan.sectorMap(flash, hardware.chipKey)
@@ -160,7 +160,7 @@ internal class UsbFlashBackup(
             fun publishMap(phase: String, currentAddress: Int?) {
                 onFlashMap(
                     FlashMapSnapshot(
-                        chipName = "FM-1 flash",
+                        chipName = flashChipDescription(hardware.flashId),
                         capacityBytes = FLASH_SIZE.toLong(),
                         sectorSizeBytes = FirmwareFlashPlan.SECTOR_SIZE,
                         sectors = sectorStates.toList(),
@@ -231,6 +231,16 @@ internal class UsbFlashBackup(
             publishMap("Complete", null)
             return FlashFirmwareResult(firmware.identity, plan.sectorAddresses.size, backup)
         }
+    }
+
+    private fun flashChipDescription(id: Long): String {
+        val hex = "0x" + id.toString(16).uppercase().padStart(6, '0')
+        val generation = when (id) {
+            0x856014L -> "old"
+            0xB36014L -> "new"
+            else -> "unknown"
+        }
+        return "FM-1 flash · JEDEC $hex ($generation)"
     }
 
     private fun prepareLoader(usb: UsbMassStorageTransport): FlashHardwareIdentity {
@@ -304,9 +314,12 @@ internal class UsbFlashBackup(
                 ((online[3].toLong() and 0xFF) shl 8) or
                 ((online[4].toLong() and 0xFF) shl 16) or
                 ((online[5].toLong() and 0xFF) shl 24)
-            check(flashId in SUPPORTED_FLASH_IDS) {
-                "Unsupported flash ID 0x" + flashId.toString(16).uppercase() + "; no flash data was read."
+            val chipDescription = flashChipDescription(flashId)
+            if (flashId !in SUPPORTED_FLASH_IDS) {
+                onProgress("$chipDescription · unsupported; refusing to read or write flash data.")
+                error("Unsupported $chipDescription; no flash data was read or written.")
             }
+            onProgress(chipDescription)
 
         return FlashHardwareIdentity(vendor, product, flashId, chipKey, activeVersion)
     }

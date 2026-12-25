@@ -19,10 +19,19 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,6 +75,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Snackbar
@@ -90,12 +100,17 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URL
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 private enum class AppTab { LIBRARY, BROWSE, DEVICE, SETTINGS }
 
@@ -121,6 +136,8 @@ class MainActivity : ComponentActivity() {
     private var appUpdateBusy by mutableStateOf(false)
     private var appUpdateMessage by mutableStateOf<String?>(null)
     private var selectedTab by mutableStateOf(AppTab.LIBRARY)
+    private var manualFlashWorkflow by mutableStateOf(false)
+    private var autoDetectUsb by mutableStateOf(true)
     private var query by mutableStateOf("")
     private var selectedFirmware by mutableStateOf<FirmwareEntry?>(null)
     private var selectedFirmwareFromLibrary by mutableStateOf(false)
@@ -139,6 +156,7 @@ class MainActivity : ComponentActivity() {
     private var midiStatus by mutableStateOf("Connect the FM-1 by USB to identify it.")
     private var connectedDeviceId by mutableStateOf<Int?>(null)
     private var connectedIdentity by mutableStateOf<String?>(null)
+    private var connectedUsbSerial: String? = null
     private var downloadModeChecking by mutableStateOf(false)
     private var midiConnection: AndroidMidiConnection? = null
     private var usbFlashDevice by mutableStateOf<UsbDevice?>(null)
@@ -154,9 +172,12 @@ class MainActivity : ComponentActivity() {
     private var pendingFlashBackup by mutableStateOf(false)
     private var pendingUsbDeviceName: String? = null
     private var pendingUsbDeviceId: Int? = null
+    private var pendingExpectedUsbSerial: String? = null
     private var appDisconnectedDeviceName: String? = null
     private var restartAvailable by mutableStateOf(false)
     private var usbPermissionPending by mutableStateOf(false)
+    private var pendingUsbPermissionToken: String? = null
+    private var reconcileRestoredUsbPermission = false
     private var pendingExportFile: File? = null
     private val usbPermissionAction = "de.mightycoco.fm1flasher.USB_PERMISSION"
 
@@ -193,7 +214,10 @@ class MainActivity : ComponentActivity() {
                     delay(350)
                     if (appDisconnectedDeviceName == device.deviceName) return@launch
                     refreshUsbFlashDevice()
-                    if (usbFlashDevice != null) requestFlashMapInspection()
+                    if (autoDetectUsb && usbFlashDevice != null) {
+                        selectedTab = AppTab.DEVICE
+                        requestFlashMapInspection()
+                    }
                 }
             }
         }
@@ -201,7 +225,7 @@ class MainActivity : ComponentActivity() {
 
     private val usbPermissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != usbPermissionAction) return
+            if (intent.action != usbPermissionAction || intent.getStringExtra(USB_PERMISSION_TOKEN_EXTRA) != pendingUsbPermissionToken) return
             @Suppress("DEPRECATION")
             val device = if (Build.VERSION.SDK_INT >= 33) {
                 intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
@@ -214,27 +238,33 @@ class MainActivity : ComponentActivity() {
             val wasBackup = pendingFlashBackup
             val expectedName = pendingUsbDeviceName
             val expectedId = pendingUsbDeviceId
+            val expectedSerial = pendingExpectedUsbSerial
             pendingFirmwareFlash = null
             pendingFlashInspection = false
             pendingFlashBackup = false
             pendingUsbDeviceName = null
             pendingUsbDeviceId = null
+            pendingExpectedUsbSerial = null
+            pendingUsbPermissionToken = null
             usbPermissionPending = false
             val current = (getSystemService(USB_SERVICE) as? UsbManager)
                 ?.let { UsbMassStorageTransport.findDevice(it) }
             val stillCurrent = device != null && current != null &&
                 current.deviceName == device.deviceName && current.deviceId == device.deviceId &&
                 expectedName == device.deviceName && expectedId == device.deviceId
-            if (granted && stillCurrent) {
-                if (firmwareFile != null) runFirmwareFlash(device!!, firmwareFile)
+            val serialMatches = device != null && (expectedSerial == null || usbSerialMatches(device, expectedSerial))
+            if (granted && stillCurrent && serialMatches) {
+                if (firmwareFile != null) runFirmwareFlash(device!!, firmwareFile, operationAlreadyClaimed = FLASH_OPERATION_ACTIVE.get())
                 else if (wasInspection) runFlashMapInspection(device!!)
                 else if (wasBackup) runFlashBackup(device!!)
             } else {
+                FLASH_OPERATION_ACTIVE.set(false)
                 firmwareFile?.delete()
                 if (wasInspection) flashMessage =
                     "USB permission was not granted or the device changed; the memory map was not read."
                 else if (firmwareFile != null) flashMessage =
-                    "USB permission was not granted or the device changed; no firmware was written."
+                    if (granted && stillCurrent && !serialMatches) "Could not verify that the download-mode device is the same FM-1 identified over MIDI; no firmware was written."
+                    else "USB permission was not granted or the device changed; no firmware was written."
                 else if (wasBackup) backupMessage = "USB permission was not granted or the device changed."
             }
         }
@@ -266,12 +296,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val settings = getSharedPreferences("fm1_settings", MODE_PRIVATE)
+        manualFlashWorkflow = settings.getBoolean("manual_flash_workflow", false)
+        autoDetectUsb = settings.getBoolean("auto_detect_usb", true)
         pendingFlashInspection = savedInstanceState?.getBoolean("pending_flash_inspection") ?: false
         pendingFlashBackup = savedInstanceState?.getBoolean("pending_flash_backup") ?: false
+        pendingFirmwareFlash = savedInstanceState?.getString("pending_firmware_flash")
+            ?.let(::File)?.takeIf { it.isFile }
         pendingUsbDeviceName = savedInstanceState?.getString("pending_usb_device_name")
         pendingUsbDeviceId = if (savedInstanceState?.containsKey("pending_usb_device_id") == true)
             savedInstanceState.getInt("pending_usb_device_id") else null
+        pendingExpectedUsbSerial = savedInstanceState?.getString("pending_expected_usb_serial")
         usbPermissionPending = savedInstanceState?.getBoolean("usb_permission_pending") ?: false
+        pendingUsbPermissionToken = savedInstanceState?.getString("usb_permission_token")
+        reconcileRestoredUsbPermission = savedInstanceState?.getBoolean("usb_permission_pending") == true
         appDisconnectedDeviceName = savedInstanceState?.getString("app_disconnected_device")
         catalog = catalogRepository.loadCached()
         refreshLocalFiles()
@@ -279,15 +317,14 @@ class MainActivity : ComponentActivity() {
         (getSystemService(MIDI_SERVICE) as? MidiManager)?.registerDeviceCallback(midiCallback, null)
         refreshMidiDevices()
         refreshUsbFlashDevice()
+        if (autoDetectUsb && usbFlashDevice != null) selectedTab = AppTab.DEVICE
         val usbFilter = IntentFilter(usbPermissionAction)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbPermissionReceiver, usbFilter, Context.RECEIVER_NOT_EXPORTED)
-        else registerReceiver(usbPermissionReceiver, usbFilter)
+        ContextCompat.registerReceiver(this, usbPermissionReceiver, usbFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
         val usbStateFilter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbStateReceiver, usbStateFilter, Context.RECEIVER_NOT_EXPORTED)
-        else registerReceiver(usbStateReceiver, usbStateFilter)
+        ContextCompat.registerReceiver(this, usbStateReceiver, usbStateFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
         setContent {
             Fm1Theme {
                 Surface(
@@ -333,6 +370,11 @@ class MainActivity : ComponentActivity() {
                         bottomBar = {
                             NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
                                 AppTab.entries.forEach { tab ->
+                                    val iconSize by animateDpAsState(
+                                        targetValue = if (selectedTab == tab) 26.dp else 23.dp,
+                                        animationSpec = tween(180),
+                                        label = "navigation icon size"
+                                    )
                                     NavigationBarItem(
                                         selected = selectedTab == tab,
                                         enabled = (!flashRunning && !flashPreparing && !usbPermissionPending) || tab == AppTab.DEVICE,
@@ -347,7 +389,8 @@ class MainActivity : ComponentActivity() {
                                                     AppTab.DEVICE -> Icons.Filled.Usb
                                                     AppTab.SETTINGS -> Icons.Filled.Settings
                                                 },
-                                                contentDescription = null
+                                                contentDescription = null,
+                                                modifier = Modifier.size(iconSize)
                                             )
                                         },
                                         label = { Text(tab.label) }
@@ -356,8 +399,20 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     ) { padding ->
-                        Column(Modifier.fillMaxSize().padding(padding)) {
-                            when (selectedTab) {
+                        AnimatedContent(
+                            targetState = selectedTab,
+                            modifier = Modifier.fillMaxSize().padding(padding),
+                            transitionSpec = {
+                                val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                                (slideInHorizontally(tween(280)) { it * direction / 10 } +
+                                    fadeIn(tween(220))).togetherWith(
+                                    slideOutHorizontally(tween(220)) { -it * direction / 12 } +
+                                        fadeOut(tween(160))
+                                )
+                            },
+                            label = "main screen navigation"
+                        ) { tab ->
+                            when (tab) {
                                 AppTab.LIBRARY -> LibraryScreen(
                                     files = localFiles,
                                     filesRevision = localFilesRevision,
@@ -402,6 +457,7 @@ class MainActivity : ComponentActivity() {
                                     connectedId = connectedDeviceId,
                                     identity = connectedIdentity,
                                     checkingDownloadMode = downloadModeChecking,
+                                    manualFlashWorkflow = manualFlashWorkflow,
                                     flashDeviceAvailable = usbFlashDevice != null,
                                     firmwareFiles = localFiles,
                                     flashRunning = flashRunning || flashPreparing,
@@ -427,6 +483,20 @@ class MainActivity : ComponentActivity() {
                                     }
                                 )
                                 AppTab.SETTINGS -> SettingsScreen(
+                                    autoDetectUsb = autoDetectUsb,
+                                    onAutoDetectUsbChange = { enabled ->
+                                        autoDetectUsb = enabled
+                                        getSharedPreferences("fm1_settings", MODE_PRIVATE).edit()
+                                            .putBoolean("auto_detect_usb", enabled)
+                                            .apply()
+                                    },
+                                    manualFlashWorkflow = manualFlashWorkflow,
+                                    onManualFlashWorkflowChange = { enabled ->
+                                        manualFlashWorkflow = enabled
+                                        getSharedPreferences("fm1_settings", MODE_PRIVATE).edit()
+                                            .putBoolean("manual_flash_workflow", enabled)
+                                            .apply()
+                                    },
                                     lastUpdated = catalogRepository.lastFetchedAt(),
                                     loading = catalogLoading,
                                     message = catalogMessage,
@@ -437,7 +507,8 @@ class MainActivity : ComponentActivity() {
                                     onForceRefresh = { refreshCatalog(force = true) },
                                     onCheckForAppUpdates = { checkForAppUpdates() },
                                     onInstallAppUpdate = { downloadAndInstallAppUpdate() },
-                                    onOpenHub = { openUrl(FirmwareCatalogRepository.HUB_URL) }
+                                    onOpenHub = { openUrl(FirmwareCatalogRepository.HUB_URL) },
+                                    onOpenUrl = { openUrl(it) }
                                 )
                             }
                         }
@@ -739,6 +810,8 @@ class MainActivity : ComponentActivity() {
                 val link = AndroidMidiConnection.open(this@MainActivity, info)
                 midiConnection = link
                 connectedDeviceId = info.id
+                connectedUsbSerial = info.properties.getString(MidiDeviceInfo.PROPERTY_SERIAL_NUMBER)
+                    ?.trim()?.takeIf { it.isNotEmpty() }
                 withContext(Dispatchers.IO) { link.requestIdentity() }
             }.onSuccess { identity ->
                 connectedIdentity = identity
@@ -801,6 +874,13 @@ class MainActivity : ComponentActivity() {
         midiConnection = null
         connectedDeviceId = null
         connectedIdentity = null
+        connectedUsbSerial = null
+    }
+
+    private fun usbSerialMatches(device: UsbDevice, expectedSerial: String): Boolean {
+        if (expectedSerial.isBlank()) return false
+        val actualSerial = runCatching { device.serialNumber }.getOrNull()?.trim()
+        return !actualSerial.isNullOrEmpty() && actualSerial == expectedSerial
     }
 
     private fun refreshUsbFlashDevice() {
@@ -1006,7 +1086,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestFirmwareFlash(file: File) {
-        if (backupRunning || flashRunning || flashPreparing || usbPermissionPending) {
+        if (backupRunning || flashRunning || flashPreparing || usbPermissionPending || FLASH_OPERATION_ACTIVE.get()) {
             flashMessage = "Another USB backup or firmware operation is already in progress."
             return
         }
@@ -1019,25 +1099,6 @@ class MainActivity : ComponentActivity() {
             flashMessage = "Select a firmware package stored in this app's Library."
             return
         }
-        val manager = getSystemService(USB_SERVICE) as? UsbManager ?: run {
-            flashMessage = "Android USB service is unavailable."
-            return
-        }
-        val device = UsbMassStorageTransport.findDevice(manager)
-        if (device == null) {
-            usbFlashDevice = null
-            flashMapSnapshot = null
-            flashMessage = "No FM-1 download-mode USB device (4C4A:8057) is connected."
-            return
-        }
-        if (usbFlashDevice?.deviceName != device.deviceName ||
-            usbFlashDevice?.deviceId != device.deviceId
-        ) {
-            restartAvailable = false
-            flashMapSnapshot = null
-        }
-        usbFlashDevice = device
-        restartAvailable = false
         flashPreparing = true
         flashMessage = "Preparing selected firmware…"
         lifecycleScope.launch {
@@ -1056,88 +1117,295 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            flashPreparing = false
             val stagedFile = stagedResult.getOrNull()
             if (stagedFile == null) {
+                flashPreparing = false
                 flashMessage = "Could not stage the selected firmware: " +
                     (stagedResult.exceptionOrNull()?.message ?: "unknown error")
                 return@launch
             }
-
-            if (manager.hasPermission(device)) {
-                runFirmwareFlash(device, stagedFile)
+            val manager = getSystemService(USB_SERVICE) as? UsbManager
+            if (manager == null) {
+                flashPreparing = false
+                stagedFile.delete()
+                flashMessage = "Android USB service is unavailable."
+                return@launch
+            }
+            val downloadDevice = UsbMassStorageTransport.findDevice(manager)
+            if (downloadDevice != null && !manualFlashWorkflow) {
+                flashPreparing = false
+                stagedFile.delete()
+                flashMessage = "A download-mode device is already connected. Automatic flashing requires a verified MIDI-to-USB device match; enable Manual flash workflow to flash an already-entered download-mode device."
+                return@launch
+            }
+            if (downloadDevice != null) {
+                usbFlashDevice = downloadDevice
+                restartAvailable = false
+                flashMapSnapshot = null
+                if (manager.hasPermission(downloadDevice)) {
+                    flashPreparing = false
+                    runFirmwareFlash(downloadDevice, stagedFile)
+                } else {
+                    pendingFirmwareFlash = stagedFile
+                    pendingFlashInspection = false
+                    pendingFlashBackup = false
+                    pendingUsbDeviceName = downloadDevice.deviceName
+                    pendingUsbDeviceId = downloadDevice.deviceId
+                    pendingExpectedUsbSerial = null
+                    flashMessage = "Waiting for Android USB permission…"
+                    usbPermissionPending = true
+                    flashPreparing = false
+                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                        (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                    val token = UUID.randomUUID().toString()
+                    pendingUsbPermissionToken = token
+                    val permissionIntent = PendingIntent.getBroadcast(
+                        this@MainActivity, 1, Intent(usbPermissionAction).setPackage(packageName)
+                            .putExtra(USB_PERMISSION_TOKEN_EXTRA, token), flags
+                    )
+                    runCatching { manager.requestPermission(downloadDevice, permissionIntent) }
+                        .onFailure {
+                            pendingFirmwareFlash = null
+                            stagedFile.delete()
+                            usbPermissionPending = false
+                            flashMessage = "Could not request USB permission: ${it.message ?: "unknown error"}."
+                        }
+                }
+            } else if (manualFlashWorkflow) {
+                flashPreparing = false
+                stagedFile.delete()
+                flashMessage = "Manual workflow is enabled. Connect the FM-1, enter Download Mode, then flash."
             } else {
-                pendingFirmwareFlash = stagedFile
-                pendingFlashInspection = false
-                pendingFlashBackup = false
-                pendingUsbDeviceName = device.deviceName
-                pendingUsbDeviceId = device.deviceId
-                flashMessage = "Waiting for Android USB permission…"
-                usbPermissionPending = true
-                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                    (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-                val permissionIntent = PendingIntent.getBroadcast(
-                    this@MainActivity, 1, Intent(usbPermissionAction).setPackage(packageName), flags
-                )
-                runCatching { manager.requestPermission(device, permissionIntent) }
-                    .onFailure {
-                        pendingFirmwareFlash = null
-                        stagedFile.delete()
-                        usbPermissionPending = false
-                        flashMessage = "Could not request USB permission: ${it.message ?: "unknown error"}."
-                    }
+                startAutomaticFlash(stagedFile)
             }
         }
     }
 
-    private fun runFirmwareFlash(device: UsbDevice, file: File) {
+    /** Identify over MIDI, request ROM download mode, wait for USB, then flash. */
+    private fun startAutomaticFlash(file: File) {
+        if (backupRunning || flashRunning || usbPermissionPending) {
+            file.delete()
+            flashPreparing = false
+            flashMessage = "Another USB backup or firmware operation is already in progress."
+            return
+        }
+        flashPreparing = true
+        if (!FLASH_OPERATION_ACTIVE.compareAndSet(false, true)) {
+            file.delete()
+            flashPreparing = false
+            flashMessage = "A firmware operation is already in progress."
+            return
+        }
+        lifecycleScope.launch {
+            withContext(NonCancellable) {
+            try {
+                val manager = getSystemService(USB_SERVICE) as? UsbManager
+                    ?: error("Android USB service is unavailable.")
+                var link = midiConnection
+                var identity = connectedIdentity
+                var expectedUsbSerial = connectedUsbSerial
+                if (link == null || identity.isNullOrBlank()) {
+                    refreshMidiDevices()
+                    val candidates = midiDevices.ifEmpty {
+                        (getSystemService(MIDI_SERVICE) as? MidiManager)?.devices?.toList().orEmpty()
+                    }
+                    var matched: Triple<MidiDeviceInfo, AndroidMidiConnection, String>? = null
+                    for (candidate in candidates) {
+                        val candidateLink = runCatching {
+                            AndroidMidiConnection.open(this@MainActivity, candidate)
+                        }.getOrNull() ?: continue
+                        val candidateIdentity = runCatching {
+                            withContext(Dispatchers.IO) { candidateLink.requestIdentity() }
+                        }.getOrNull()
+                        if (candidateIdentity?.startsWith("FM-1", true) == true ||
+                            candidateIdentity?.startsWith("MiniFM", true) == true
+                        ) {
+                            val candidateSerial = candidate.properties.getString(MidiDeviceInfo.PROPERTY_SERIAL_NUMBER)
+                                ?.trim()?.takeIf { it.isNotEmpty() }
+                            if (candidateSerial == null) {
+                                candidateLink.close()
+                                matched?.second?.close()
+                                error("Android did not expose a USB serial number for the identified FM-1. Automatic flashing is disabled because the download-mode device cannot be matched safely.")
+                            }
+                            if (matched != null) {
+                                candidateLink.close()
+                                matched.second.close()
+                                error("More than one FM-1 MIDI device is connected. Disconnect the others before flashing.")
+                            }
+                            matched = Triple(candidate, candidateLink, candidateSerial)
+                            identity = candidateIdentity
+                        } else {
+                            candidateLink.close()
+                        }
+                    }
+                    val selected = matched ?: error("No identifiable FM-1 MIDI device was found.")
+                    link = selected.second
+                    expectedUsbSerial = selected.third
+                    midiConnection?.close()
+                    midiConnection = link
+                    connectedDeviceId = selected.first.id
+                    connectedIdentity = identity
+                    connectedUsbSerial = selected.third
+                }
+                check(identity?.startsWith("FM-1", true) == true ||
+                    identity?.startsWith("MiniFM", true) == true
+                ) { "The connected MIDI device is not an identified FM-1." }
+                val verifiedSerial = expectedUsbSerial?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: error("Android did not expose a USB serial number for this FM-1. Automatic flashing is disabled because the download-mode device cannot be matched safely.")
+                midiStatus = "Entering download mode…"
+                flashMessage = "Requesting FM-1 download mode…"
+                withContext(Dispatchers.IO) { requireNotNull(link).requestDownloadMode() }
+                var detected: UsbDevice? = null
+                for (attempt in 0 until 30) {
+                    delay(500)
+                    detected = UsbMassStorageTransport.findDevice(manager)
+                    if (detected != null) break
+                }
+                val downloadDevice = detected ?: error(
+                    "The FM-1 did not appear in download mode. No flash data was written."
+                )
+                if (manager.hasPermission(downloadDevice)) {
+                    check(usbSerialMatches(downloadDevice, verifiedSerial)) {
+                        "The download-mode USB serial number does not match the FM-1 identified over MIDI. No firmware was written."
+                    }
+                }
+                disconnectMidi()
+                usbFlashDevice = downloadDevice
+                flashMapSnapshot = null
+                restartAvailable = false
+                midiStatus = "Download mode detected. Starting firmware flash…"
+                flashPreparing = false
+                if (manager.hasPermission(downloadDevice)) {
+                    runFirmwareFlash(downloadDevice, file, operationAlreadyClaimed = true)
+                } else {
+                    pendingFirmwareFlash = file
+                    pendingFlashInspection = false
+                    pendingFlashBackup = false
+                    pendingUsbDeviceName = downloadDevice.deviceName
+                    pendingUsbDeviceId = downloadDevice.deviceId
+                    pendingExpectedUsbSerial = verifiedSerial
+                    usbPermissionPending = true
+                    flashMessage = "Waiting for Android USB permission…"
+                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                        (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                    val token = UUID.randomUUID().toString()
+                    pendingUsbPermissionToken = token
+                    val permissionIntent = PendingIntent.getBroadcast(
+                        this@MainActivity, 1, Intent(usbPermissionAction).setPackage(packageName)
+                            .putExtra(USB_PERMISSION_TOKEN_EXTRA, token), flags
+                    )
+                    runCatching { manager.requestPermission(downloadDevice, permissionIntent) }
+                        .onFailure {
+                            pendingFirmwareFlash = null
+                            pendingUsbDeviceName = null
+                            pendingUsbDeviceId = null
+                            pendingExpectedUsbSerial = null
+                            pendingUsbPermissionToken = null
+                            usbPermissionPending = false
+                            FLASH_OPERATION_ACTIVE.set(false)
+                            file.delete()
+                            flashMessage = "Could not request USB permission: ${it.message ?: "unknown error"}."
+                        }
+                }
+            } catch (error: Exception) {
+                pendingFirmwareFlash = null
+                pendingFlashInspection = false
+                pendingFlashBackup = false
+                pendingUsbDeviceName = null
+                pendingUsbDeviceId = null
+                pendingExpectedUsbSerial = null
+                usbPermissionPending = false
+                disconnectMidi()
+                file.delete()
+                flashPreparing = false
+                flashMessage = "Automatic flash stopped: ${error.message ?: "unknown error"}. No further flash commands were sent."
+                FLASH_OPERATION_ACTIVE.set(false)
+            }
+            }
+        }
+    }
+
+    private fun runFirmwareFlash(device: UsbDevice, file: File, operationAlreadyClaimed: Boolean = false) {
+        if (!operationAlreadyClaimed && !FLASH_OPERATION_ACTIVE.compareAndSet(false, true)) {
+            file.delete()
+            flashMessage = "A firmware operation is already in progress."
+            return
+        }
         if (backupRunning || flashRunning || flashPreparing || !isCurrentUsbDevice(device)) {
             file.delete()
+            FLASH_OPERATION_ACTIVE.set(false)
             flashMessage = "Another USB backup or firmware operation is already in progress."
             return
         }
         val manager = getSystemService(USB_SERVICE) as? UsbManager ?: run {
             file.delete()
+            FLASH_OPERATION_ACTIVE.set(false)
             flashMessage = "Android USB service is unavailable."
             return
         }
         flashRunning = true
         flashMessage = "Preparing a verified recovery backup…"
-        lifecycleScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    synchronized(USB_OPERATION_LOCK) {
-                        UsbFlashBackup(
-                            manager,
-                            device,
-                            File(filesDir, "backups"),
-                            onProgress = { progress -> runOnUiThread { flashMessage = progress } },
-                            onBackupSaved = { saved -> runOnUiThread { backupResult = saved } },
-                            onFlashMap = { snapshot ->
-                                runOnUiThread {
-                                    if (isCurrentUsbDevice(device)) flashMapSnapshot = snapshot
-                                }
+        val autoRestart = !manualFlashWorkflow
+        FLASH_SCOPE.launch {
+            withContext(NonCancellable) {
+                val result = try {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            synchronized(USB_OPERATION_LOCK) {
+                                val flasher = UsbFlashBackup(
+                                    manager,
+                                    device,
+                                    File(filesDir, "backups"),
+                                    onProgress = { progress -> runOnUiThread { flashMessage = progress } },
+                                    onBackupSaved = { saved -> runOnUiThread { backupResult = saved } },
+                                    onFlashMap = { snapshot ->
+                                        runOnUiThread {
+                                            if (isCurrentUsbDevice(device)) flashMapSnapshot = snapshot
+                                        }
+                                    }
+                                )
+                                val flashed = flasher.flashFirmware(file)
+                                val restarted = if (autoRestart) {
+                                    runCatching {
+                                        check(UsbMassStorageTransport.findDevice(manager)?.let {
+                                            it.deviceName == device.deviceName && it.deviceId == device.deviceId
+                                        } == true) { "FM-1 disconnected after verification; automatic restart was not sent." }
+                                        flasher.restartDevice()
+                                    }
+                                } else null
+                                flashed to restarted
                             }
-                        ).flashFirmware(file)
+                        }
                     }
+                } catch (error: Exception) {
+                    Result.failure(error)
+                } finally {
+                    file.delete()
                 }
-            }
-            file.delete()
-            flashRunning = false
-            if (!isCurrentUsbDevice(device)) {
-                restartAvailable = false
-                flashMapSnapshot = null
-                return@launch
-            }
-            result.onSuccess {
-                backupResult = it.backup
-                restartAvailable = true
-                flashMessage = "Installed ${it.packageIdentity}; ${it.sectorsWritten} sectors verified. " +
-                    "Recovery backup: ${it.backup.dumpFile.name}."
-                refreshLocalFiles()
-            }.onFailure {
-                flashMessage = "Firmware flash stopped: ${it.message ?: "unknown error"}. " +
-                    "If writing had begun, keep the bootloader recovery path available."
+                flashRunning = false
+                FLASH_OPERATION_ACTIVE.set(false)
+                result.onSuccess { (flashed, restarted) ->
+                    backupResult = flashed.backup
+                    refreshLocalFiles()
+                    if (autoRestart && restarted?.isSuccess == true) {
+                        restartAvailable = false
+                        usbFlashDevice = null
+                        flashMapSnapshot = null
+                        midiStatus = "Restart command sent. Waiting for the FM-1 to return in normal mode."
+                        flashMessage = "Installed ${flashed.packageIdentity}; ${flashed.sectorsWritten} sectors verified. " +
+                            "Recovery backup: ${flashed.backup.dumpFile.name}. Restart command sent."
+                    } else {
+                        restartAvailable = true
+                        flashMessage = "Installed ${flashed.packageIdentity}; ${flashed.sectorsWritten} sectors verified. " +
+                            "Recovery backup: ${flashed.backup.dumpFile.name}." +
+                            if (autoRestart) " Automatic restart failed: ${restarted?.exceptionOrNull()?.message ?: "unknown error"}. You can restart manually."
+                            else " Restart the device when ready."
+                    }
+                }.onFailure {
+                    restartAvailable = false
+                    flashMessage = "Firmware flash stopped: ${it.message ?: "unknown error"}. " +
+                        "If writing had begun, keep the bootloader recovery path available."
+                }
             }
         }
     }
@@ -1241,12 +1509,74 @@ class MainActivity : ComponentActivity() {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
 
+    private fun reconcilePendingUsbPermission() {
+        val token = pendingUsbPermissionToken ?: return
+        val expectedName = pendingUsbDeviceName ?: return
+        val expectedId = pendingUsbDeviceId ?: return
+        val expectedSerial = pendingExpectedUsbSerial
+        val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
+        val device = UsbMassStorageTransport.findDevice(manager) ?: return
+        if (device.deviceName != expectedName || device.deviceId != expectedId) return
+        if (!manager.hasPermission(device)) {
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            runCatching {
+                manager.requestPermission(device, PendingIntent.getBroadcast(this, 1,
+                    Intent(usbPermissionAction).setPackage(packageName).putExtra(USB_PERMISSION_TOKEN_EXTRA, token), flags))
+            }.onFailure {
+                pendingFirmwareFlash?.delete()
+                pendingFirmwareFlash = null
+                pendingFlashInspection = false
+                pendingFlashBackup = false
+                pendingUsbDeviceName = null
+                pendingUsbDeviceId = null
+                pendingExpectedUsbSerial = null
+                pendingUsbPermissionToken = null
+                usbPermissionPending = false
+                FLASH_OPERATION_ACTIVE.set(false)
+                flashMessage = "Could not restore USB permission request: ${it.message ?: "unknown error"}."
+            }
+            return
+        }
+        if (expectedSerial != null && !usbSerialMatches(device, expectedSerial)) {
+            pendingFirmwareFlash?.delete()
+            pendingFirmwareFlash = null
+            pendingFlashInspection = false
+            pendingFlashBackup = false
+            pendingUsbDeviceName = null
+            pendingUsbDeviceId = null
+            pendingExpectedUsbSerial = null
+            pendingUsbPermissionToken = null
+            usbPermissionPending = false
+            FLASH_OPERATION_ACTIVE.set(false)
+            flashMessage = "The download-mode USB serial number does not match the FM-1 identified over MIDI. No firmware was written."
+            return
+        }
+        val file = pendingFirmwareFlash
+        val inspect = pendingFlashInspection
+        val backup = pendingFlashBackup
+        pendingFirmwareFlash = null
+        pendingFlashInspection = false
+        pendingFlashBackup = false
+        pendingUsbDeviceName = null
+        pendingUsbDeviceId = null
+        pendingExpectedUsbSerial = null
+        pendingUsbPermissionToken = null
+        usbPermissionPending = false
+        if (file != null) runFirmwareFlash(device, file, operationAlreadyClaimed = FLASH_OPERATION_ACTIVE.get())
+        else if (inspect) runFlashMapInspection(device)
+        else if (backup) runFlashBackup(device)
+    }
+
     override fun onResume() {
         super.onResume()
         refreshMidiDevices()
         refreshUsbFlashDevice()
         val device = usbFlashDevice
-        if (device != null && appDisconnectedDeviceName != device.deviceName &&
+        if (reconcileRestoredUsbPermission && usbPermissionPending) {
+            reconcileRestoredUsbPermission = false
+            reconcilePendingUsbPermission()
+        }
+        if (autoDetectUsb && device != null && appDisconnectedDeviceName != device.deviceName &&
             flashMapSnapshot == null && !flashRunning && !flashPreparing && !backupRunning &&
             !usbPermissionPending
         ) requestFlashMapInspection()
@@ -1255,15 +1585,18 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("pending_flash_inspection", pendingFlashInspection)
         outState.putBoolean("pending_flash_backup", pendingFlashBackup)
+        pendingFirmwareFlash?.absolutePath?.let { outState.putString("pending_firmware_flash", it) }
         pendingUsbDeviceName?.let { outState.putString("pending_usb_device_name", it) }
         pendingUsbDeviceId?.let { outState.putInt("pending_usb_device_id", it) }
+        pendingExpectedUsbSerial?.let { outState.putString("pending_expected_usb_serial", it) }
         outState.putBoolean("usb_permission_pending", usbPermissionPending)
+        pendingUsbPermissionToken?.let { outState.putString("usb_permission_token", it) }
         appDisconnectedDeviceName?.let { outState.putString("app_disconnected_device", it) }
         super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {
-        disconnectMidi()
+        if (!FLASH_OPERATION_ACTIVE.get()) disconnectMidi()
         runCatching { unregisterReceiver(usbPermissionReceiver) }
         runCatching { unregisterReceiver(usbStateReceiver) }
         (getSystemService(MIDI_SERVICE) as? MidiManager)?.unregisterDeviceCallback(midiCallback)
@@ -1274,6 +1607,9 @@ class MainActivity : ComponentActivity() {
         // USB bulk operations are blocking and can outlive a cancelled Activity coroutine.
         // A process-wide lock prevents a recreated Activity from interleaving commands.
         val USB_OPERATION_LOCK = Any()
+        val FLASH_OPERATION_ACTIVE = AtomicBoolean(false)
+        val FLASH_SCOPE = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        const val USB_PERMISSION_TOKEN_EXTRA = "de.mightycoco.fm1flasher.extra.USB_PERMISSION_TOKEN"
     }
 }
 
@@ -1950,30 +2286,28 @@ private fun DeviceScreen(
     connectedId: Int?,
     identity: String?,
     checkingDownloadMode: Boolean,
+    manualFlashWorkflow: Boolean,
     flashDeviceAvailable: Boolean,
     firmwareFiles: List<File>,
     flashRunning: Boolean,
     flashMessage: String?,
     flashMapSnapshot: FlashMapSnapshot?,
     usbPermissionPending: Boolean,
-    restartAvailable: Boolean,
     onScan: () -> Unit,
     onConnect: (MidiDeviceInfo) -> Unit,
     onDisconnect: () -> Unit,
     onDisconnectFlash: () -> Unit,
     onRequestDownloadMode: () -> Unit,
+    restartAvailable: Boolean,
     onRestartDevice: () -> Unit,
     onFlashFirmware: (File) -> Unit
 ) {
-    var deviceMenuExpanded by remember { mutableStateOf(false) }
-    var selectedDeviceId by remember(connectedId) { mutableStateOf<Int?>(connectedId) }
-    val selectedDevice = devices.firstOrNull { it.id == connectedId }
-        ?: devices.firstOrNull { it.id == selectedDeviceId }
-        ?: devices.firstOrNull()
-    val identifiedFmDevice = connectedId != null && identity?.let {
-        it.startsWith("FM-1", true) || it.startsWith("MiniFM", true)
-    } == true
-    val readyToFlash = flashDeviceAvailable && !flashRunning && !usbPermissionPending
+    val identifiedFm1 = identity?.startsWith("FM-1", true) == true ||
+        identity?.startsWith("MiniFM", true) == true
+    val midiCandidateAvailable = devices.isNotEmpty()
+    val deviceFound = flashDeviceAvailable || identifiedFm1
+    val readyToFlash = (if (manualFlashWorkflow) flashDeviceAvailable else deviceFound || midiCandidateAvailable) &&
+        !flashRunning && !usbPermissionPending
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -1983,7 +2317,7 @@ private fun DeviceScreen(
         item { ScreenHeader("Device", "FM-1 USB") }
         item {
             Card(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp).animateContentSize(tween(220)),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
                 Column(
@@ -1993,90 +2327,23 @@ private fun DeviceScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             Modifier.size(9.dp).clip(CircleShape).background(
-                                if (flashDeviceAvailable || connectedId != null) MaterialTheme.colorScheme.primary
+                                if (deviceFound) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.outline
                             )
                         )
                         Text(
                             when {
-                                flashDeviceAvailable -> "Download mode"
-                                connectedId != null -> identity ?: "Connected"
-                                else -> "Not connected"
+                                flashDeviceAvailable -> "Download mode detected"
+                                identifiedFm1 -> "FM-1 detected"
+                                midiCandidateAvailable -> "MIDI device available · identify to continue"
+                                else -> "No device detected"
                             },
                             Modifier.padding(start = 8.dp),
                             fontWeight = FontWeight.SemiBold
                         )
                         Spacer(Modifier.weight(1f))
-                        if (connectedId == null && !flashDeviceAvailable) {
-                            TextButton(onClick = onScan, enabled = !flashRunning && !usbPermissionPending) {
-                                Text("Scan")
-                            }
-                        }
-                    }
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (flashDeviceAvailable) {
-                            OutlinedButton(
-                                onClick = onScan,
-                                enabled = !flashRunning && !usbPermissionPending,
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Rescan") }
-                            OutlinedButton(
-                                onClick = onDisconnectFlash,
-                                enabled = !flashRunning && !usbPermissionPending,
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Disconnect") }
-                        } else if (connectedId != null) {
-                            if (identifiedFmDevice) {
-                                Button(
-                                    onClick = onRequestDownloadMode,
-                                    enabled = !checkingDownloadMode && !flashRunning,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    if (checkingDownloadMode) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                    else Text("Download mode")
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = onDisconnect,
-                                enabled = !flashRunning,
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Disconnect") }
-                        } else if (devices.isNotEmpty()) {
-                            Box(Modifier.weight(1f)) {
-                                OutlinedButton(
-                                    onClick = { deviceMenuExpanded = true },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        selectedDevice?.properties?.getString(MidiDeviceInfo.PROPERTY_NAME)
-                                            ?: "Select MIDI device"
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = deviceMenuExpanded,
-                                    onDismissRequest = { deviceMenuExpanded = false }
-                                ) {
-                                    devices.forEach { device ->
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(device.properties.getString(MidiDeviceInfo.PROPERTY_NAME) ?: "MIDI device")
-                                            },
-                                            onClick = {
-                                                selectedDeviceId = device.id
-                                                deviceMenuExpanded = false
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                            Button(
-                                onClick = { selectedDevice?.let(onConnect) },
-                                enabled = selectedDevice != null,
-                                modifier = Modifier.weight(1f)
-                            ) { Text("Connect") }
+                        TextButton(onClick = onScan, enabled = !flashRunning && !usbPermissionPending) {
+                            Text("Rescan")
                         }
                     }
                     val statusNeedsAttention = status.contains("failed", true) ||
@@ -2084,9 +2351,7 @@ private fun DeviceScreen(
                         status.contains("no identity", true) ||
                         status.contains("no download-mode", true) ||
                         status.contains("not open", true)
-                    if (status.isNotBlank() && !flashDeviceAvailable &&
-                        (connectedId == null || checkingDownloadMode || statusNeedsAttention)
-                    ) {
+                    if (status.isNotBlank() && !flashDeviceAvailable && statusNeedsAttention) {
                         Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                     if (usbPermissionPending) {
@@ -2095,17 +2360,76 @@ private fun DeviceScreen(
                 }
             }
         }
-        if (flashMapSnapshot != null) {
-            item { FlashMapPanel(flashMapSnapshot) }
+        if (manualFlashWorkflow) {
+            item {
+                Card(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Manual connection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        if (devices.isEmpty()) {
+                            Text("No MIDI devices detected. Connect the FM-1 with a USB data cable.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            devices.forEach { device ->
+                                val deviceName = device.properties.getString(MidiDeviceInfo.PROPERTY_NAME)
+                                    .orEmpty().ifBlank { "MIDI device ${device.id}" }
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(deviceName, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                    TextButton(
+                                        onClick = { onConnect(device) },
+                                        enabled = connectedId != device.id && !checkingDownloadMode
+                                    ) { Text(if (connectedId == device.id) "Connected" else "Connect") }
+                                }
+                            }
+                        }
+                        if (connectedId != null) {
+                            Text(identity ?: status, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = onDisconnect, enabled = !flashRunning && !checkingDownloadMode) {
+                                    Text("Disconnect")
+                                }
+                                Button(
+                                    onClick = onRequestDownloadMode,
+                                    enabled = identity?.let {
+                                        it.startsWith("FM-1", true) || it.startsWith("MiniFM", true)
+                                    } == true && !checkingDownloadMode && !flashRunning
+                                ) {
+                                    Text(if (checkingDownloadMode) "Entering…" else "Download mode")
+                                }
+                            }
+                        }
+                        if (flashDeviceAvailable) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Download-mode USB device connected", Modifier.weight(1f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = onDisconnectFlash, enabled = !flashRunning && !usbPermissionPending) {
+                                    Text("Disconnect")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         if (restartAvailable) {
-            item {
-                Button(
-                    onClick = onRestartDevice,
-                    enabled = !flashRunning && !usbPermissionPending,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-                ) { Text(if (flashRunning) "Restarting…" else "Restart FM-1") }
-            }
+            item { Button(onClick = onRestartDevice, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), enabled = !flashRunning && !usbPermissionPending) { Text("Restart FM-1") } }
+        }
+        if (flashMapSnapshot != null) {
+            item { FlashMapPanel(flashMapSnapshot) }
         }
         if (flashMessage != null && !usbPermissionPending && (!flashRunning || flashMapSnapshot == null)) {
             item {
@@ -2154,11 +2478,17 @@ private fun DeviceScreen(
                             Text(formatBytes(file.length()), color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelSmall)
                         }
-                        if (readyToFlash) {
-                            Button(
-                                onClick = { onFlashFirmware(file) },
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
-                            ) { Text("Flash") }
+                        Button(
+                            onClick = { onFlashFirmware(file) },
+                            enabled = readyToFlash,
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                if (flashRunning) "Flashing…"
+                                else if (usbPermissionPending) "Waiting…"
+                                else if (!manualFlashWorkflow && !identifiedFm1 && !flashDeviceAvailable && midiCandidateAvailable) "Identify & flash"
+                                else "Flash"
+                            )
                         }
                     }
                 }
@@ -2169,6 +2499,10 @@ private fun DeviceScreen(
 
 @Composable
 private fun SettingsScreen(
+    autoDetectUsb: Boolean,
+    onAutoDetectUsbChange: (Boolean) -> Unit,
+    manualFlashWorkflow: Boolean,
+    onManualFlashWorkflowChange: (Boolean) -> Unit,
     lastUpdated: Long,
     loading: Boolean,
     message: String?,
@@ -2179,62 +2513,192 @@ private fun SettingsScreen(
     onForceRefresh: () -> Unit,
     onCheckForAppUpdates: () -> Unit,
     onInstallAppUpdate: () -> Unit,
-    onOpenHub: () -> Unit
+    onOpenHub: () -> Unit,
+    onOpenUrl: (String) -> Unit
 ) {
+    var showAbout by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenHeader("Settings", "App and catalogue")
-        Text("App version: $appVersionName", Modifier.padding(horizontal = 20.dp))
-        Button(
-            onClick = onCheckForAppUpdates,
-            enabled = !appUpdateBusy,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-        ) {
-            Text(
-                if (!appUpdateBusy) "Check for updates"
-                else if (appUpdateMessage?.startsWith("Downloading") == true) "Downloading update…"
-                else "Checking for updates…"
-            )
+        AnimatedContent(
+            targetState = showAbout,
+            transitionSpec = {
+                (slideInHorizontally(tween(260)) { it / 14 } + fadeIn(tween(220)))
+                    .togetherWith(slideOutHorizontally(tween(200)) { -it / 18 } + fadeOut(tween(160)))
+            },
+            label = "settings about transition"
+        ) { about ->
+        if (about) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { showAbout = false }) { Text("‹ Settings") }
+                Text("About", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            }
+            Card(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        Modifier.size(76.dp).clip(RoundedCornerShape(22.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.Usb, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(38.dp))
+                    }
+                    Text("FM-1 Flasher", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("Version $appVersionName", style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        "An Android firmware utility for the M-VAVE FM-1. Browse firmware packages, manage a local firmware library, create verified recovery backups and install firmware with sector-level verification.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            SettingsInfoCard("Project") {
+                Text("Open-source Android companion for the M-VAVE FM-1.")
+                TextButton(onClick = { onOpenUrl("https://github.com/mightycoco/fm1-flasher-android") }) {
+                    Text("Source code · GitHub")
+                }
+            }
+            SettingsInfoCard("Firmware catalogue") {
+                Text("Catalogue data is provided by The Firmware Hub under CC BY 4.0. Firmware artwork, descriptions and packages remain the property of their respective makers.")
+                TextButton(onClick = onOpenHub) { Text("The Firmware Hub · thefirmwarehub.com") }
+            }
+            SettingsInfoCard("Third-party software") {
+                Text("The package parser and flash protocol are adapted from M-Flasher. Bundled RAM-loader images are attributed to M-Bootloader. Both upstream projects are MIT-licensed.")
+                TextButton(onClick = {
+                    onOpenUrl("https://github.com/mightycoco/fm1-flasher-android/blob/main/THIRD_PARTY_NOTICES.md")
+                }) { Text("View third-party notices and licences") }
+            }
+            Spacer(Modifier.height(16.dp))
+        } else {
+            ScreenHeader("Settings", "Application and firmware catalogue")
+            SettingsInfoCard("Flashing workflow") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Auto-detect FM-1 via USB", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Switch to Device and read the flash sector map when an FM-1 is connected. No firmware is written.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = autoDetectUsb, onCheckedChange = onAutoDetectUsbChange)
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Manual flash workflow", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Show separate Connect, Download mode and Restart controls. The device will not restart automatically after flashing.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = manualFlashWorkflow, onCheckedChange = onManualFlashWorkflowChange)
+                }
+                Text(
+                    if (manualFlashWorkflow) "Manual workflow is enabled." else "One-tap flashing is active.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            SettingsInfoCard("Application") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("FM-1 Flasher", style = MaterialTheme.typography.titleMedium)
+                        Text("Version $appVersionName", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = onCheckForAppUpdates, enabled = !appUpdateBusy) {
+                        Text(
+                            if (!appUpdateBusy) "Check for updates"
+                            else if (appUpdateMessage?.startsWith("Downloading") == true) "Downloading…"
+                            else "Checking…"
+                        )
+                    }
+                }
+                if (appUpdate != null) {
+                    Button(onClick = onInstallAppUpdate, enabled = !appUpdateBusy) {
+                        Text("Download and install ${appUpdate.versionName}")
+                    }
+                }
+                if (appUpdateBusy) LinearLoading()
+                appUpdateMessage?.let {
+                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Text("Firmware files and recovery backups are stored in the app's private storage.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            SettingsInfoCard("Firmware catalogue") {
+                Text(
+                    if (lastUpdated == 0L) "Catalogue has not been downloaded yet."
+                    else "Last successful update: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastUpdated))}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "The cached catalogue remains available offline. It is refreshed automatically on app launch when it is at least 24 hours old.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(onClick = onForceRefresh, enabled = !loading) {
+                    Text(if (loading) "Updating catalogue…" else "Update now")
+                }
+                if (loading) LinearLoading()
+                message?.let {
+                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            SettingsInfoCard("About") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("About FM-1 Flasher", style = MaterialTheme.typography.titleMedium)
+                        Text("Version, project information and licences",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = { showAbout = true }) { Text("Open") }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            }
         }
-        if (appUpdate != null) {
-            Button(
-                onClick = onInstallAppUpdate,
-                enabled = !appUpdateBusy,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-            ) { Text("Download and install ${appUpdate.versionName}") }
-        }
-        if (appUpdateBusy) LinearLoading()
-        if (appUpdateMessage != null) {
-            Text(
-                appUpdateMessage,
-                Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-        Text("Firmware files are stored in the app's private storage.", Modifier.padding(horizontal = 20.dp))
-        Text(
-            if (lastUpdated == 0L) "Catalogue has not been downloaded yet."
-            else "Last successful update: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastUpdated))}",
-            Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+    }
+}
+
+@Composable
+private fun SettingsInfoCard(
+    title: String,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).animateContentSize(tween(220)),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(20.dp)
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                content()
+            }
         )
-        Text(
-            "Automatic update when the app opens if the local catalogue is at least 24 hours old. The cached catalogue remains available offline.",
-            Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-        )
-        Button(
-            onClick = onForceRefresh,
-            enabled = !loading,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-        ) { Text(if (loading) "Updating catalogue…" else "Force reload online catalogue") }
-        if (loading) LinearLoading()
-        if (message != null) {
-            Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        }
-        Text("Catalogue data is attributed to The Firmware Hub under CC BY 4.0. Firmware artwork and descriptions remain the property of their makers.", Modifier.padding(horizontal = 20.dp))
-        TextButton(onClick = onOpenHub) {
-            Text("The Firmware Hub · thefirmwarehub.com ↗", color = MaterialTheme.colorScheme.primary)
-        }
-        Text("Catalogue data is displayed in a mobile layout; the catalogue itself is not modified.", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outline, style = MaterialTheme.typography.bodySmall)
     }
 }

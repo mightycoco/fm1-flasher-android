@@ -39,9 +39,9 @@ internal class UsbMassStorageTransport private constructor(
         private const val BULK_ONLY_RESET = 0xFF
 
         fun findDevice(manager: UsbManager): UsbDevice? =
-            manager.deviceList.values.firstOrNull {
+            manager.deviceList.values.filter {
                 it.vendorId == VENDOR_ID && it.productId == PRODUCT_ID
-            }
+            }.singleOrNull()
 
         fun open(manager: UsbManager, device: UsbDevice): UsbMassStorageTransport {
             require(device.vendorId == VENDOR_ID && device.productId == PRODUCT_ID) {
