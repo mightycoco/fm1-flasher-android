@@ -41,6 +41,7 @@ This document records agreed product behavior and is the source of truth for imp
 
 - The Device screen supports USB-MIDI discovery and the FM-1 download-mode workflow.
 - Default flashing is a one-tap flow: identify the FM-1 over MIDI, request download mode, obtain USB permission when needed, flash and verify the selected package, then restart automatically.
+- Before automatic flashing, require a non-empty USB serial number from the identified USB-MIDI device and verify it matches the ROM download-mode USB device after USB permission is granted. Refuse automatic flashing when this physical-device match cannot be verified; an already-present download-mode device can only be flashed through the Manual flash workflow.
 - Settings provides an opt-in Manual flash workflow that restores separate Connect, Download mode, Flash, and Restart actions; manual mode does not enter download mode automatically or restart after flashing.
 - Show the memory/sector overview after a successful connection.
 - Firmware installation operates on a selected local package and protects the bootloader and factory-data regions.
