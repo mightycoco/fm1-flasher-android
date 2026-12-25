@@ -66,6 +66,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Snackbar
@@ -121,6 +122,7 @@ class MainActivity : ComponentActivity() {
     private var appUpdateBusy by mutableStateOf(false)
     private var appUpdateMessage by mutableStateOf<String?>(null)
     private var selectedTab by mutableStateOf(AppTab.LIBRARY)
+    private var manualFlashWorkflow by mutableStateOf(false)
     private var query by mutableStateOf("")
     private var selectedFirmware by mutableStateOf<FirmwareEntry?>(null)
     private var selectedFirmwareFromLibrary by mutableStateOf(false)
@@ -266,6 +268,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        manualFlashWorkflow = getSharedPreferences("fm1_settings", MODE_PRIVATE)
+            .getBoolean("manual_flash_workflow", false)
         pendingFlashInspection = savedInstanceState?.getBoolean("pending_flash_inspection") ?: false
         pendingFlashBackup = savedInstanceState?.getBoolean("pending_flash_backup") ?: false
         pendingUsbDeviceName = savedInstanceState?.getString("pending_usb_device_name")
@@ -399,6 +403,10 @@ class MainActivity : ComponentActivity() {
                                 AppTab.DEVICE -> DeviceScreen(
                                     devices = midiDevices,
                                     status = midiStatus,
+                                    connectedId = connectedDeviceId,
+                                    identity = connectedIdentity,
+                                    checkingDownloadMode = downloadModeChecking,
+                                    manualFlashWorkflow = manualFlashWorkflow,
                                     flashDeviceAvailable = usbFlashDevice != null,
                                     firmwareFiles = localFiles,
                                     flashRunning = flashRunning || flashPreparing,
@@ -411,6 +419,12 @@ class MainActivity : ComponentActivity() {
                                         refreshUsbFlashDevice()
                                         requestFlashMapInspection()
                                     },
+                                    onConnect = { flashMapSnapshot = null; connectToDevice(it) },
+                                    onDisconnect = { flashMapSnapshot = null; disconnectMidi() },
+                                    onDisconnectFlash = { disconnectFlashDevice() },
+                                    onRequestDownloadMode = { requestDownloadMode() },
+                                    restartAvailable = restartAvailable,
+                                    onRestartDevice = { restartFlashDevice() },
                                     onFlashFirmware = {
                                         flashMessage = null
                                         flashMapSnapshot = null
@@ -418,6 +432,13 @@ class MainActivity : ComponentActivity() {
                                     }
                                 )
                                 AppTab.SETTINGS -> SettingsScreen(
+                                    manualFlashWorkflow = manualFlashWorkflow,
+                                    onManualFlashWorkflowChange = { enabled ->
+                                        manualFlashWorkflow = enabled
+                                        getSharedPreferences("fm1_settings", MODE_PRIVATE).edit()
+                                            .putBoolean("manual_flash_workflow", enabled)
+                                            .apply()
+                                    },
                                     lastUpdated = catalogRepository.lastFetchedAt(),
                                     loading = catalogLoading,
                                     message = catalogMessage,
@@ -428,7 +449,8 @@ class MainActivity : ComponentActivity() {
                                     onForceRefresh = { refreshCatalog(force = true) },
                                     onCheckForAppUpdates = { checkForAppUpdates() },
                                     onInstallAppUpdate = { downloadAndInstallAppUpdate() },
-                                    onOpenHub = { openUrl(FirmwareCatalogRepository.HUB_URL) }
+                                    onOpenHub = { openUrl(FirmwareCatalogRepository.HUB_URL) },
+                                    onOpenUrl = { openUrl(it) }
                                 )
                             }
                         }
@@ -1222,9 +1244,10 @@ class MainActivity : ComponentActivity() {
                 backupResult = it.backup
                 restartAvailable = true
                 flashMessage = "Installed ${it.packageIdentity}; ${it.sectorsWritten} sectors verified. " +
-                    "Recovery backup: ${it.backup.dumpFile.name}. Restarting automatically…"
+                    "Recovery backup: ${it.backup.dumpFile.name}." +
+                    if (manualFlashWorkflow) " Restart the device when ready." else " Restarting automatically…"
                 refreshLocalFiles()
-                restartFlashDevice()
+                if (!manualFlashWorkflow) restartFlashDevice()
             }.onFailure {
                 flashMessage = "Firmware flash stopped: ${it.message ?: "unknown error"}. " +
                     "If writing had begun, keep the bootloader recovery path available."
@@ -2037,6 +2060,10 @@ private fun FirmwareDetailsDialog(
 private fun DeviceScreen(
     devices: List<MidiDeviceInfo>,
     status: String,
+    connectedId: Int?,
+    identity: String?,
+    checkingDownloadMode: Boolean,
+    manualFlashWorkflow: Boolean,
     flashDeviceAvailable: Boolean,
     firmwareFiles: List<File>,
     flashRunning: Boolean,
@@ -2044,6 +2071,12 @@ private fun DeviceScreen(
     flashMapSnapshot: FlashMapSnapshot?,
     usbPermissionPending: Boolean,
     onScan: () -> Unit,
+    onConnect: (MidiDeviceInfo) -> Unit,
+    onDisconnect: () -> Unit,
+    onDisconnectFlash: () -> Unit,
+    onRequestDownloadMode: () -> Unit,
+    restartAvailable: Boolean,
+    onRestartDevice: () -> Unit,
     onFlashFirmware: (File) -> Unit
 ) {
     val deviceFound = flashDeviceAvailable || devices.isNotEmpty()
@@ -2095,6 +2128,76 @@ private fun DeviceScreen(
                     }
                     if (usbPermissionPending) {
                         Text("Waiting for Android USB permission…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        if (manualFlashWorkflow) {
+            item {
+                Card(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Manual connection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        if (devices.isEmpty()) {
+                            Text("No MIDI devices detected. Connect the FM-1 with a USB data cable.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            devices.forEach { device ->
+                                val deviceName = device.properties.getString(MidiDeviceInfo.PROPERTY_NAME)
+                                    .orEmpty().ifBlank { "MIDI device ${device.id}" }
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(deviceName, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                    TextButton(
+                                        onClick = { onConnect(device) },
+                                        enabled = connectedId != device.id && !checkingDownloadMode
+                                    ) { Text(if (connectedId == device.id) "Connected" else "Connect") }
+                                }
+                            }
+                        }
+                        if (connectedId != null) {
+                            Text(identity ?: status, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = onDisconnect, enabled = !flashRunning && !checkingDownloadMode) {
+                                    Text("Disconnect")
+                                }
+                                Button(
+                                    onClick = onRequestDownloadMode,
+                                    enabled = identity?.let {
+                                        it.startsWith("FM-1", true) || it.startsWith("MiniFM", true)
+                                    } == true && !checkingDownloadMode && !flashRunning
+                                ) {
+                                    Text(if (checkingDownloadMode) "Entering…" else "Download mode")
+                                }
+                            }
+                        }
+                        if (flashDeviceAvailable) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Download-mode USB device connected", Modifier.weight(1f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = onDisconnectFlash, enabled = !flashRunning && !usbPermissionPending) {
+                                    Text("Disconnect")
+                                }
+                            }
+                        }
+                        if (restartAvailable) {
+                            Button(onClick = onRestartDevice, enabled = !flashRunning && !usbPermissionPending) {
+                                Text("Restart FM-1")
+                            }
+                        }
                     }
                 }
             }
@@ -2165,6 +2268,8 @@ private fun DeviceScreen(
 
 @Composable
 private fun SettingsScreen(
+    manualFlashWorkflow: Boolean,
+    onManualFlashWorkflowChange: (Boolean) -> Unit,
     lastUpdated: Long,
     loading: Boolean,
     message: String?,
@@ -2175,62 +2280,169 @@ private fun SettingsScreen(
     onForceRefresh: () -> Unit,
     onCheckForAppUpdates: () -> Unit,
     onInstallAppUpdate: () -> Unit,
-    onOpenHub: () -> Unit
+    onOpenHub: () -> Unit,
+    onOpenUrl: (String) -> Unit
 ) {
+    var showAbout by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenHeader("Settings", "App and catalogue")
-        Text("App version: $appVersionName", Modifier.padding(horizontal = 20.dp))
-        Button(
-            onClick = onCheckForAppUpdates,
-            enabled = !appUpdateBusy,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-        ) {
-            Text(
-                if (!appUpdateBusy) "Check for updates"
-                else if (appUpdateMessage?.startsWith("Downloading") == true) "Downloading update…"
-                else "Checking for updates…"
-            )
+        if (showAbout) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { showAbout = false }) { Text("‹ Settings") }
+                Text("About", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            }
+            Card(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                shape = RoundedCornerShape(20.dp)
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        Modifier.size(76.dp).clip(RoundedCornerShape(22.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Filled.Usb, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(38.dp))
+                    }
+                    Text("FM-1 Flasher", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text("Version $appVersionName", style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary)
+                    Text(
+                        "An Android firmware utility for the M-VAVE FM-1. Browse firmware packages, manage a local firmware library, create verified recovery backups and install firmware with sector-level verification.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            SettingsInfoCard("Project") {
+                Text("Open-source Android companion for the M-VAVE FM-1.")
+                TextButton(onClick = { onOpenUrl("https://github.com/mightycoco/fm1-flasher-android") }) {
+                    Text("Source code · GitHub")
+                }
+            }
+            SettingsInfoCard("Firmware catalogue") {
+                Text("Catalogue data is provided by The Firmware Hub under CC BY 4.0. Firmware artwork, descriptions and packages remain the property of their respective makers.")
+                TextButton(onClick = onOpenHub) { Text("The Firmware Hub · thefirmwarehub.com") }
+            }
+            SettingsInfoCard("Third-party software") {
+                Text("The package parser and flash protocol are adapted from M-Flasher. Bundled RAM-loader images are attributed to M-Bootloader. Both upstream projects are MIT-licensed.")
+                TextButton(onClick = {
+                    onOpenUrl("https://github.com/mightycoco/fm1-flasher-android/blob/main/THIRD_PARTY_NOTICES.md")
+                }) { Text("View third-party notices and licences") }
+            }
+            Spacer(Modifier.height(16.dp))
+        } else {
+            ScreenHeader("Settings", "Application and firmware catalogue")
+            SettingsInfoCard("Flashing workflow") {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Manual flash workflow", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Show separate Connect, Download mode and Restart controls. The device will not restart automatically after flashing.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = manualFlashWorkflow, onCheckedChange = onManualFlashWorkflowChange)
+                }
+                Text(
+                    if (manualFlashWorkflow) "Manual workflow is enabled." else "One-tap flashing is active.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            SettingsInfoCard("Application") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("FM-1 Flasher", style = MaterialTheme.typography.titleMedium)
+                        Text("Version $appVersionName", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = onCheckForAppUpdates, enabled = !appUpdateBusy) {
+                        Text(
+                            if (!appUpdateBusy) "Check for updates"
+                            else if (appUpdateMessage?.startsWith("Downloading") == true) "Downloading…"
+                            else "Checking…"
+                        )
+                    }
+                }
+                if (appUpdate != null) {
+                    Button(onClick = onInstallAppUpdate, enabled = !appUpdateBusy) {
+                        Text("Download and install ${appUpdate.versionName}")
+                    }
+                }
+                if (appUpdateBusy) LinearLoading()
+                appUpdateMessage?.let {
+                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Text("Firmware files and recovery backups are stored in the app's private storage.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            SettingsInfoCard("Firmware catalogue") {
+                Text(
+                    if (lastUpdated == 0L) "Catalogue has not been downloaded yet."
+                    else "Last successful update: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastUpdated))}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "The cached catalogue remains available offline. It is refreshed automatically on app launch when it is at least 24 hours old.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(onClick = onForceRefresh, enabled = !loading) {
+                    Text(if (loading) "Updating catalogue…" else "Force reload online catalogue")
+                }
+                if (loading) LinearLoading()
+                message?.let {
+                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            SettingsInfoCard("About") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("About FM-1 Flasher", style = MaterialTheme.typography.titleMedium)
+                        Text("Version, project information and licences",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = { showAbout = true }) { Text("Open") }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
         }
-        if (appUpdate != null) {
-            Button(
-                onClick = onInstallAppUpdate,
-                enabled = !appUpdateBusy,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-            ) { Text("Download and install ${appUpdate.versionName}") }
-        }
-        if (appUpdateBusy) LinearLoading()
-        if (appUpdateMessage != null) {
-            Text(
-                appUpdateMessage,
-                Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-        Text("Firmware files are stored in the app's private storage.", Modifier.padding(horizontal = 20.dp))
-        Text(
-            if (lastUpdated == 0L) "Catalogue has not been downloaded yet."
-            else "Last successful update: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastUpdated))}",
-            Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+    }
+}
+
+@Composable
+private fun SettingsInfoCard(
+    title: String,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(20.dp)
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                content()
+            }
         )
-        Text(
-            "Automatic update when the app opens if the local catalogue is at least 24 hours old. The cached catalogue remains available offline.",
-            Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
-        )
-        Button(
-            onClick = onForceRefresh,
-            enabled = !loading,
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-        ) { Text(if (loading) "Updating catalogue…" else "Force reload online catalogue") }
-        if (loading) LinearLoading()
-        if (message != null) {
-            Text(message, Modifier.padding(horizontal = 20.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        }
-        Text("Catalogue data is attributed to The Firmware Hub under CC BY 4.0. Firmware artwork and descriptions remain the property of their makers.", Modifier.padding(horizontal = 20.dp))
-        TextButton(onClick = onOpenHub) {
-            Text("The Firmware Hub · thefirmwarehub.com ↗", color = MaterialTheme.colorScheme.primary)
-        }
-        Text("Catalogue data is displayed in a mobile layout; the catalogue itself is not modified.", Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outline, style = MaterialTheme.typography.bodySmall)
     }
 }
