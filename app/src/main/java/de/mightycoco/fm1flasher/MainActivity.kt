@@ -172,6 +172,7 @@ class MainActivity : ComponentActivity() {
     private var restartAvailable by mutableStateOf(false)
     private var usbPermissionPending by mutableStateOf(false)
     private var pendingUsbPermissionToken: String? = null
+    private var reconcileRestoredUsbPermission = false
     private var pendingExportFile: File? = null
     private val usbPermissionAction = "de.mightycoco.fm1flasher.USB_PERMISSION"
 
@@ -298,6 +299,7 @@ class MainActivity : ComponentActivity() {
             savedInstanceState.getInt("pending_usb_device_id") else null
         usbPermissionPending = savedInstanceState?.getBoolean("usb_permission_pending") ?: false
         pendingUsbPermissionToken = savedInstanceState?.getString("usb_permission_token")
+        reconcileRestoredUsbPermission = savedInstanceState?.getBoolean("usb_permission_pending") == true
         appDisconnectedDeviceName = savedInstanceState?.getString("app_disconnected_device")
         catalog = catalogRepository.loadCached()
         refreshLocalFiles()
@@ -989,7 +991,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
             flashRunning = false
-            FLASH_OPERATION_ACTIVE.set(false)
             result.onSuccess {
                 restartAvailable = false
                 usbFlashDevice = null
@@ -1166,7 +1167,7 @@ class MainActivity : ComponentActivity() {
         }
         flashPreparing = true
         if (!FLASH_OPERATION_ACTIVE.compareAndSet(false, true)) {
-            file.delete()
+            flashPreparing = false
             flashMessage = "A firmware operation is already in progress."
             return
         }
@@ -1281,7 +1282,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun runFirmwareFlash(device: UsbDevice, file: File, operationAlreadyClaimed: Boolean = false) {
-        if ((!operationAlreadyClaimed && !FLASH_OPERATION_ACTIVE.compareAndSet(false, true)) || backupRunning || flashRunning || flashPreparing || !isCurrentUsbDevice(device)) {
+        if (!operationAlreadyClaimed && !FLASH_OPERATION_ACTIVE.compareAndSet(false, true)) {
+            flashMessage = "A firmware operation is already in progress."
+            return
+        }
+        if (backupRunning || flashRunning || flashPreparing || !isCurrentUsbDevice(device)) {
             file.delete()
             if (operationAlreadyClaimed) FLASH_OPERATION_ACTIVE.set(false)
             flashMessage = "Another USB backup or firmware operation is already in progress."
@@ -1488,7 +1493,10 @@ class MainActivity : ComponentActivity() {
         refreshMidiDevices()
         refreshUsbFlashDevice()
         val device = usbFlashDevice
-        if (usbPermissionPending) reconcilePendingUsbPermission()
+        if (reconcileRestoredUsbPermission && usbPermissionPending) {
+            reconcileRestoredUsbPermission = false
+            reconcilePendingUsbPermission()
+        }
         if (autoDetectUsb && device != null && appDisconnectedDeviceName != device.deviceName &&
             flashMapSnapshot == null && !flashRunning && !flashPreparing && !backupRunning &&
             !usbPermissionPending
