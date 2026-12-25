@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.size
@@ -2497,6 +2498,13 @@ private fun DeviceScreen(
     }
 }
 
+private enum class SettingsPage(val title: String, val summary: String, val icon: androidx.compose.ui.graphics.vector.ImageVector) {
+    Flashing("Flashing", "USB detection and flashing workflow", Icons.Filled.Usb),
+    Catalogue("Firmware catalogue", "Catalogue refresh and offline data", Icons.Filled.Explore),
+    Application("Application", "App updates and version information", Icons.Filled.Settings),
+    About("About", "Project information and licences", Icons.Filled.Settings)
+}
+
 @Composable
 private fun SettingsScreen(
     autoDetectUsb: Boolean,
@@ -2516,193 +2524,326 @@ private fun SettingsScreen(
     onOpenHub: () -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
-    var showAbout by remember { mutableStateOf(false) }
-    BackHandler(enabled = showAbout) { showAbout = false }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        AnimatedContent(
-            targetState = showAbout,
-            transitionSpec = {
-                (slideInHorizontally(tween(260)) { it / 14 } + fadeIn(tween(220)))
-                    .togetherWith(slideOutHorizontally(tween(200)) { -it / 18 } + fadeOut(tween(160)))
-            },
-            label = "settings about transition"
-        ) { about ->
-        if (about) {
+    var selectedPage by remember { mutableStateOf<SettingsPage?>(null) }
+    androidx.compose.foundation.layout.BoxWithConstraints(
+        Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        val expanded = maxWidth >= 720.dp
+        val detail = if (expanded) selectedPage ?: SettingsPage.Flashing else selectedPage
+        val showBack = !expanded && detail != null
+        val goBack = { selectedPage = null }
+        BackHandler(enabled = showBack, onBack = goBack)
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = { showAbout = false }) { Text("‹ Settings") }
-                Text("About", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                if (showBack) {
+                    TextButton(onClick = goBack) { Text("‹ Settings") }
+                }
+                Text(
+                    if (showBack) detail!!.title else "Settings",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
-            Card(
+            Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                shape = RoundedCornerShape(20.dp)
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Column(
-                    Modifier.fillMaxWidth().padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                if (expanded) {
+                    SettingsCategories(
+                        selected = detail ?: SettingsPage.Flashing,
+                        onSelect = { selectedPage = it },
+                        modifier = Modifier.width((maxWidth * .34f).coerceAtMost(320.dp))
+                    )
+                }
+                androidx.compose.foundation.layout.Box(
+                    Modifier.weight(1f).fillMaxWidth()
                 ) {
-                    Box(
-                        Modifier.size(76.dp).clip(RoundedCornerShape(22.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Icon(Icons.Filled.Usb, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(38.dp))
+                        if (detail == null) {
+                            SettingsGroup {
+                                SettingsPage.entries.forEach { page ->
+                                    SettingsActionRow(
+                                        title = page.title,
+                                        summary = page.summary,
+                                        icon = page.icon,
+                                        onClick = { selectedPage = page }
+                                    )
+                                }
+                            }
+                        } else {
+                            when (detail) {
+                                SettingsPage.Flashing -> SettingsGroup(detail.title) {
+                                    SettingsSwitchRow(
+                                        title = "Auto-detect FM-1 via USB",
+                                        checked = autoDetectUsb,
+                                        onCheckedChange = onAutoDetectUsbChange,
+                                        summary = "Switch to Device and read the flash sector map when an FM-1 is connected. No firmware is written."
+                                    )
+                                    SettingsSwitchRow(
+                                        title = "One-tap flashing",
+                                        checked = !manualFlashWorkflow,
+                                        onCheckedChange = { enabled -> onManualFlashWorkflowChange(!enabled) },
+                                        summary = "Identify the FM-1, enter download mode, flash the selected firmware and restart automatically. Turn this off to use the manual Connect and Download mode steps."
+                                    )
+                                }
+                                SettingsPage.Catalogue -> SettingsGroup(detail.title) {
+                                    val updatedText = if (lastUpdated == 0L) {
+                                        "Catalogue has not been downloaded yet."
+                                    } else {
+                                        "Last successful update: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastUpdated))}"
+                                    }
+                                    SettingsRow(
+                                        title = "Catalogue status",
+                                        summary = updatedText + " The cached catalogue remains available offline and is refreshed automatically on app launch when it is at least 24 hours old."
+                                    )
+                                    SettingsRow(
+                                        title = "Update firmware catalogue",
+                                        summary = "Download the latest firmware catalogue now. This does not update firmware packages already stored in your library.",
+                                        trailing = {
+                                            TextButton(onClick = onForceRefresh, enabled = !loading) {
+                                                Text(if (loading) "Updating…" else "Update now")
+                                            }
+                                        }
+                                    )
+                                    if (loading) LinearLoading()
+                                    message?.let {
+                                        Text(
+                                            it,
+                                            Modifier.padding(horizontal = 16.dp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                                SettingsPage.Application -> SettingsGroup(detail.title) {
+                                    SettingsRow(
+                                        title = "Installed version",
+                                        summary = appVersionName
+                                    )
+                                    SettingsRow(
+                                        title = "Check for app updates",
+                                        summary = "Check GitHub for a newer FM-1 Flasher release.",
+                                        trailing = {
+                                            TextButton(onClick = onCheckForAppUpdates, enabled = !appUpdateBusy) {
+                                                Text(
+                                                    if (!appUpdateBusy) "Check"
+                                                    else if (appUpdateMessage?.startsWith("Downloading") == true) "Downloading…"
+                                                    else "Checking…"
+                                                )
+                                            }
+                                        }
+                                    )
+                                    if (appUpdate != null) {
+                                        SettingsRow(
+                                            title = "Update available · ${appUpdate.versionName}",
+                                            summary = "Download and install this version over the currently installed app.",
+                                            trailing = {
+                                                Button(onClick = onInstallAppUpdate, enabled = !appUpdateBusy) {
+                                                    Text("Update")
+                                                }
+                                            }
+                                        )
+                                    }
+                                    if (appUpdateBusy) LinearLoading()
+                                    appUpdateMessage?.let {
+                                        Text(
+                                            it,
+                                            Modifier.padding(horizontal = 16.dp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                                SettingsPage.About -> {
+                                    SettingsGroup("FM-1 Flasher") {
+                                        Text(
+                                            "An Android firmware utility for the M-VAVE FM-1. Browse firmware packages, manage a local firmware library, create verified recovery backups and install firmware with sector-level verification.",
+                                            Modifier.padding(horizontal = 16.dp),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    SettingsGroup("Project") {
+                                        SettingsRow(
+                                            title = "Open-source Android companion for the M-VAVE FM-1.",
+                                            summary = "Source code, issue tracking and releases."
+                                        )
+                                        SettingsActionRow(
+                                            title = "Source code · GitHub",
+                                            summary = "Open the FM-1 Flasher repository.",
+                                            onClick = { onOpenUrl("https://github.com/mightycoco/fm1-flasher-android") }
+                                        )
+                                    }
+                                    SettingsGroup("Firmware catalogue") {
+                                        Text(
+                                            "Catalogue data is provided by The Firmware Hub under CC BY 4.0. Firmware artwork, descriptions and packages remain the property of their respective makers.",
+                                            Modifier.padding(horizontal = 16.dp),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        SettingsActionRow(
+                                            title = "The Firmware Hub",
+                                            summary = "Open the firmware catalogue website.",
+                                            onClick = onOpenHub
+                                        )
+                                    }
+                                    SettingsGroup("Third-party software") {
+                                        Text(
+                                            "The package parser and flash protocol are adapted from M-Flasher. Bundled RAM-loader images are attributed to M-Bootloader. Both upstream projects are MIT-licensed.",
+                                            Modifier.padding(horizontal = 16.dp),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        SettingsActionRow(
+                                            title = "Third-party notices and licences",
+                                            summary = "View attributions and licence texts.",
+                                            onClick = {
+                                                onOpenUrl("https://github.com/mightycoco/fm1-flasher-android/blob/main/THIRD_PARTY_NOTICES.md")
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                    Text("FM-1 Flasher", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text("Version $appVersionName", style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary)
-                    Text(
-                        "An Android firmware utility for the M-VAVE FM-1. Browse firmware packages, manage a local firmware library, create verified recovery backups and install firmware with sector-level verification.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
-            }
-            SettingsInfoCard("Application updates") {
-                Text(
-                    "Installed version $appVersionName",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                TextButton(onClick = onCheckForAppUpdates, enabled = !appUpdateBusy) {
-                    Text(
-                        if (!appUpdateBusy) "Check for updates"
-                        else if (appUpdateMessage?.startsWith("Downloading") == true) "Downloading…"
-                        else "Checking…"
-                    )
-                }
-                if (appUpdate != null) {
-                    Button(onClick = onInstallAppUpdate, enabled = !appUpdateBusy) {
-                        Text("Download and install ${appUpdate.versionName}")
-                    }
-                }
-                if (appUpdateBusy) LinearLoading()
-                appUpdateMessage?.let {
-                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            SettingsInfoCard("Project") {
-                Text("Open-source Android companion for the M-VAVE FM-1.")
-                TextButton(onClick = { onOpenUrl("https://github.com/mightycoco/fm1-flasher-android") }) {
-                    Text("Source code · GitHub")
-                }
-            }
-            SettingsInfoCard("Firmware catalogue") {
-                Text("Catalogue data is provided by The Firmware Hub under CC BY 4.0. Firmware artwork, descriptions and packages remain the property of their respective makers.")
-                TextButton(onClick = onOpenHub) { Text("The Firmware Hub · thefirmwarehub.com") }
-            }
-            SettingsInfoCard("Third-party software") {
-                Text("The package parser and flash protocol are adapted from M-Flasher. Bundled RAM-loader images are attributed to M-Bootloader. Both upstream projects are MIT-licensed.")
-                TextButton(onClick = {
-                    onOpenUrl("https://github.com/mightycoco/fm1-flasher-android/blob/main/THIRD_PARTY_NOTICES.md")
-                }) { Text("View third-party notices and licences") }
-            }
-            Spacer(Modifier.height(16.dp))
-        } else {
-            ScreenHeader("Settings", "Application and firmware catalogue")
-            SettingsInfoCard("Flashing workflow") {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Auto-detect FM-1 via USB", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Switch to Device and read the flash sector map when an FM-1 is connected. No firmware is written.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(checked = autoDetectUsb, onCheckedChange = onAutoDetectUsbChange)
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("One-tap flashing", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Automatically identify the FM-1, enter download mode, flash the selected firmware and restart. Turn this off to use the manual Connect and Download mode steps.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = !manualFlashWorkflow,
-                        onCheckedChange = { enabled -> onManualFlashWorkflowChange(!enabled) }
-                    )
-                }
-            }
-            SettingsInfoCard("Application") {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("FM-1 Flasher", style = MaterialTheme.typography.titleMedium)
-                        Text("Version $appVersionName", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    TextButton(onClick = onCheckForAppUpdates, enabled = !appUpdateBusy) {
-                        Text(
-                            if (!appUpdateBusy) "Check for updates"
-                            else if (appUpdateMessage?.startsWith("Downloading") == true) "Downloading…"
-                            else "Checking…"
-                        )
-                    }
-                }
-                if (appUpdate != null) {
-                    Button(onClick = onInstallAppUpdate, enabled = !appUpdateBusy) {
-                        Text("Download and install ${appUpdate.versionName}")
-                    }
-                }
-                if (appUpdateBusy) LinearLoading()
-                appUpdateMessage?.let {
-                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                Text("Firmware files and recovery backups are stored in the app's private storage.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-            }
-            SettingsInfoCard("Firmware catalogue") {
-                Text(
-                    if (lastUpdated == 0L) "Catalogue has not been downloaded yet."
-                    else "Last successful update: ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(lastUpdated))}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    "The cached catalogue remains available offline. It is refreshed automatically on app launch when it is at least 24 hours old.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Button(onClick = onForceRefresh, enabled = !loading) {
-                    Text(if (loading) "Updating catalogue…" else "Update now")
-                }
-                if (loading) LinearLoading()
-                message?.let {
-                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            SettingsInfoCard("About") {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("About FM-1 Flasher", style = MaterialTheme.typography.titleMedium)
-                        Text("Version, project information and licences",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    TextButton(onClick = { showAbout = true }) { Text("Open") }
-                }
-            }
-            Spacer(Modifier.height(16.dp))
             }
         }
     }
+}
+
+@Composable
+private fun SettingsCategories(
+    selected: SettingsPage,
+    onSelect: (SettingsPage) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier.verticalScroll(rememberScrollState())) {
+        SettingsGroup {
+            SettingsPage.entries.forEach { page ->
+                val active = selected == page
+                androidx.compose.material3.ListItem(
+                    modifier = Modifier
+                        .clip(MaterialTheme.shapes.extraSmall)
+                        .background(
+                            if (active) MaterialTheme.colorScheme.secondaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant
+                        )
+                        .clickable { onSelect(page) },
+                    headlineContent = { Text(page.title) },
+                    supportingContent = { Text(page.summary) },
+                    leadingContent = { Icon(page.icon, contentDescription = null) },
+                    trailingContent = if (active) {
+                        { Icon(Icons.Filled.Settings, contentDescription = null) }
+                    } else null,
+                    colors = androidx.compose.material3.ListItemDefaults.colors(
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                        headlineColor = if (active) MaterialTheme.colorScheme.onSecondaryContainer
+                            else MaterialTheme.colorScheme.onSurface,
+                        supportingColor = if (active) MaterialTheme.colorScheme.onSecondaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        leadingIconColor = if (active) MaterialTheme.colorScheme.onSecondaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroup(
+    title: String? = null,
+    content: @Composable () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (title != null) {
+            Text(
+                title,
+                Modifier.padding(start = 16.dp),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsRow(
+    title: String,
+    summary: String? = null,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    androidx.compose.material3.ListItem(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        headlineContent = { Text(title) },
+        supportingContent = summary?.let { { Text(it) } },
+        trailingContent = trailing,
+        colors = androidx.compose.material3.ListItemDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            supportingColor = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    )
+}
+
+@Composable
+private fun SettingsActionRow(
+    title: String,
+    summary: String? = null,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    onClick: () -> Unit
+) {
+    androidx.compose.material3.ListItem(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick),
+        headlineContent = { Text(title) },
+        supportingContent = summary?.let { { Text(it) } },
+        leadingContent = icon?.let { { Icon(it, contentDescription = null) } },
+        trailingContent = { Text("›", style = MaterialTheme.typography.titleLarge) },
+        colors = androidx.compose.material3.ListItemDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            supportingColor = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    )
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    summary: String
+) {
+    androidx.compose.material3.ListItem(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable { onCheckedChange(!checked) },
+        headlineContent = { Text(title) },
+        supportingContent = { Text(summary) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = onCheckedChange) },
+        colors = androidx.compose.material3.ListItemDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            supportingColor = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    )
 }
 
 @Composable
