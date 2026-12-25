@@ -1155,9 +1155,23 @@ class MainActivity : ComponentActivity() {
                     val permissionIntent = PendingIntent.getBroadcast(
                         this@MainActivity, 1, Intent(usbPermissionAction).setPackage(packageName), flags
                     )
-                    manager.requestPermission(downloadDevice, permissionIntent)
+                    runCatching { manager.requestPermission(downloadDevice, permissionIntent) }
+                        .onFailure {
+                            pendingFirmwareFlash = null
+                            pendingUsbDeviceName = null
+                            pendingUsbDeviceId = null
+                            usbPermissionPending = false
+                            file.delete()
+                            flashMessage = "Could not request USB permission: ${it.message ?: "unknown error"}."
+                        }
                 }
             } catch (error: Exception) {
+                pendingFirmwareFlash = null
+                pendingFlashInspection = false
+                pendingFlashBackup = false
+                pendingUsbDeviceName = null
+                pendingUsbDeviceId = null
+                usbPermissionPending = false
                 file.delete()
                 flashPreparing = false
                 flashMessage = "Automatic flash stopped: ${error.message ?: "unknown error"}. No further flash commands were sent."
