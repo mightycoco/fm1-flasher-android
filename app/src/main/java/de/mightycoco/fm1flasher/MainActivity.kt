@@ -2517,6 +2517,7 @@ private fun SettingsScreen(
     onOpenUrl: (String) -> Unit
 ) {
     var showAbout by remember { mutableStateOf(false) }
+    BackHandler(enabled = showAbout) { showAbout = false }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         AnimatedContent(
             targetState = showAbout,
@@ -2562,6 +2563,30 @@ private fun SettingsScreen(
                     )
                 }
             }
+            SettingsInfoCard("Application updates") {
+                Text(
+                    "Installed version $appVersionName",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                TextButton(onClick = onCheckForAppUpdates, enabled = !appUpdateBusy) {
+                    Text(
+                        if (!appUpdateBusy) "Check for updates"
+                        else if (appUpdateMessage?.startsWith("Downloading") == true) "Downloading…"
+                        else "Checking…"
+                    )
+                }
+                if (appUpdate != null) {
+                    Button(onClick = onInstallAppUpdate, enabled = !appUpdateBusy) {
+                        Text("Download and install ${appUpdate.versionName}")
+                    }
+                }
+                if (appUpdateBusy) LinearLoading()
+                appUpdateMessage?.let {
+                    Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
             SettingsInfoCard("Project") {
                 Text("Open-source Android companion for the M-VAVE FM-1.")
                 TextButton(onClick = { onOpenUrl("https://github.com/mightycoco/fm1-flasher-android") }) {
@@ -2601,20 +2626,18 @@ private fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Manual flash workflow", style = MaterialTheme.typography.titleMedium)
+                        Text("One-tap flashing", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Show separate Connect, Download mode and Restart controls. The device will not restart automatically after flashing.",
+                            "Automatically identify the FM-1, enter download mode, flash the selected firmware and restart. Turn this off to use the manual Connect and Download mode steps.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(checked = manualFlashWorkflow, onCheckedChange = onManualFlashWorkflowChange)
+                    Switch(
+                        checked = !manualFlashWorkflow,
+                        onCheckedChange = { enabled -> onManualFlashWorkflowChange(!enabled) }
+                    )
                 }
-                Text(
-                    if (manualFlashWorkflow) "Manual workflow is enabled." else "One-tap flashing is active.",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
             }
             SettingsInfoCard("Application") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
