@@ -2413,7 +2413,7 @@ private fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Button(onClick = onForceRefresh, enabled = !loading) {
-                    Text(if (loading) "Updating catalogue…" else "Force reload online catalogue")
+                    Text(if (loading) "Updating catalogue…" else "Update now")
                 }
                 if (loading) LinearLoading()
                 message?.let {
