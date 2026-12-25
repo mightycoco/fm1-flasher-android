@@ -1203,13 +1203,13 @@ class MainActivity : ComponentActivity() {
                     ?: error("Android USB service is unavailable.")
                 var link = midiConnection
                 var identity = connectedIdentity
+                var expectedUsbSerial = connectedUsbSerial
                 if (link == null || identity.isNullOrBlank()) {
                     refreshMidiDevices()
                     val candidates = midiDevices.ifEmpty {
                         (getSystemService(MIDI_SERVICE) as? MidiManager)?.devices?.toList().orEmpty()
                     }
                     var matched: Triple<MidiDeviceInfo, AndroidMidiConnection, String>? = null
-                    var expectedUsbSerial = connectedUsbSerial
                     for (candidate in candidates) {
                         val candidateLink = runCatching {
                             AndroidMidiConnection.open(this@MainActivity, candidate)
