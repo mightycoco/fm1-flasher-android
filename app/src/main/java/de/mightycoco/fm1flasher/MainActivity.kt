@@ -272,6 +272,8 @@ class MainActivity : ComponentActivity() {
             .getBoolean("manual_flash_workflow", false)
         pendingFlashInspection = savedInstanceState?.getBoolean("pending_flash_inspection") ?: false
         pendingFlashBackup = savedInstanceState?.getBoolean("pending_flash_backup") ?: false
+        pendingFirmwareFlash = savedInstanceState?.getString("pending_firmware_flash")
+            ?.let(::File)?.takeIf { it.isFile }
         pendingUsbDeviceName = savedInstanceState?.getString("pending_usb_device_name")
         pendingUsbDeviceId = if (savedInstanceState?.containsKey("pending_usb_device_id") == true)
             savedInstanceState.getInt("pending_usb_device_id") else null
@@ -1126,7 +1128,9 @@ class MainActivity : ComponentActivity() {
                     }
                     var matched: Pair<MidiDeviceInfo, AndroidMidiConnection>? = null
                     for (candidate in candidates) {
-                        val candidateLink = AndroidMidiConnection.open(this@MainActivity, candidate)
+                        val candidateLink = runCatching {
+                            AndroidMidiConnection.open(this@MainActivity, candidate)
+                        }.getOrNull() ?: continue
                         val candidateIdentity = runCatching {
                             withContext(Dispatchers.IO) { candidateLink.requestIdentity() }
                         }.getOrNull()
@@ -1161,6 +1165,7 @@ class MainActivity : ComponentActivity() {
                 val downloadDevice = detected ?: error(
                     "The FM-1 did not appear in download mode. No flash data was written."
                 )
+                disconnectMidi()
                 usbFlashDevice = downloadDevice
                 flashMapSnapshot = null
                 restartAvailable = false
@@ -1372,6 +1377,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("pending_flash_inspection", pendingFlashInspection)
         outState.putBoolean("pending_flash_backup", pendingFlashBackup)
+        pendingFirmwareFlash?.absolutePath?.let { outState.putString("pending_firmware_flash", it) }
         pendingUsbDeviceName?.let { outState.putString("pending_usb_device_name", it) }
         pendingUsbDeviceId?.let { outState.putInt("pending_usb_device_id", it) }
         outState.putBoolean("usb_permission_pending", usbPermissionPending)
