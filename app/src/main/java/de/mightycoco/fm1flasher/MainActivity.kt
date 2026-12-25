@@ -462,7 +462,7 @@ class MainActivity : ComponentActivity() {
                                     manualFlashWorkflow = manualFlashWorkflow,
                                     flashDeviceAvailable = usbFlashDevice != null,
                                     firmwareFiles = localFiles,
-                                    flashRunning = flashRunning || flashPreparing,
+                                    flashRunning = flashRunning || flashPreparing || backupRunning,
                                     flashMessage = flashMessage,
                                     flashMapSnapshot = flashMapSnapshot,
                                     usbPermissionPending = usbPermissionPending,
@@ -984,7 +984,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun restartFlashDevice() {
-        if (!restartAvailable || flashRunning || flashPreparing || usbPermissionPending) return
+        if (!restartAvailable || flashRunning || flashPreparing || backupRunning || usbPermissionPending) return
         val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
         val device = UsbMassStorageTransport.findDevice(manager) ?: run {
             usbFlashDevice = null
@@ -1210,12 +1210,14 @@ class MainActivity : ComponentActivity() {
                 val initialDownloadDeviceCount = manager.deviceList.values.count {
                     it.vendorId == DOWNLOAD_MODE_VENDOR_ID && it.productId == DOWNLOAD_MODE_PRODUCT_ID
                 }
+                var midiCandidateCount = midiDevices.size
                 var seriallessMatchAllowed = false
                 if (link == null || identity.isNullOrBlank()) {
                     refreshMidiDevices()
                     val candidates = midiDevices.ifEmpty {
                         (getSystemService(MIDI_SERVICE) as? MidiManager)?.devices?.toList().orEmpty()
                     }
+                    midiCandidateCount = candidates.size
                     var matched: Triple<MidiDeviceInfo, AndroidMidiConnection, String?>? = null
                     for (candidate in candidates) {
                         val candidateLink = runCatching {
@@ -1244,7 +1246,7 @@ class MainActivity : ComponentActivity() {
                     link = selected.second
                     expectedUsbSerial = selected.third
                     seriallessMatchAllowed = selected.third == null &&
-                        candidates.size == 1 && initialDownloadDeviceCount == 0
+                        midiCandidateCount == 1 && initialDownloadDeviceCount == 0
                     midiConnection?.close()
                     midiConnection = link
                     connectedDeviceId = selected.first.id
@@ -1257,7 +1259,7 @@ class MainActivity : ComponentActivity() {
                 val verifiedSerial = expectedUsbSerial?.trim()?.takeIf { it.isNotEmpty() }
                 if (verifiedSerial == null) {
                     seriallessMatchAllowed = seriallessMatchAllowed ||
-                        (midiDevices.size == 1 && initialDownloadDeviceCount == 0)
+                        (midiCandidateCount == 1 && initialDownloadDeviceCount == 0)
                     check(seriallessMatchAllowed) {
                         "Android did not expose a USB serial number. Serial-free matching is allowed only when exactly one FM-1 MIDI device is present and no download-mode device was already connected."
                     }
@@ -1286,7 +1288,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     check(initialDownloadDeviceCount == 0 && matchingDownloadDevices == 1 &&
                         DeviceIdentityMatcher.canMatchWithoutSerial(
-                            midiCandidateCount = if (midiDevices.isEmpty()) 1 else midiDevices.size,
+                            midiCandidateCount = midiCandidateCount,
                             initialDownloadDeviceCount = initialDownloadDeviceCount,
                             detectedDownloadDeviceCount = matchingDownloadDevices
                         )
@@ -2406,7 +2408,7 @@ private fun DeviceScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text("Manual connection", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        if (devices.isEmpty()) {
+                        if (devices.isEmpty() && !flashDeviceAvailable) {
                             Text("No MIDI devices detected. Connect the FM-1 with a USB data cable.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall)
