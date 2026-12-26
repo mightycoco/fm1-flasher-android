@@ -140,7 +140,8 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                FlashLegend("Active", MaterialTheme.colorScheme.tertiary)
+                FlashLegend("Reading", MaterialTheme.colorScheme.tertiary)
+                FlashLegend("Read", MaterialTheme.colorScheme.secondary)
                 FlashLegend("Verified", MaterialTheme.colorScheme.primary)
                 FlashLegend("Failed", MaterialTheme.colorScheme.error)
             }
