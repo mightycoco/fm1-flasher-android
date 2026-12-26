@@ -3,6 +3,7 @@ package de.mightycoco.fm1flasher
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import android.system.Os
 import java.io.File
 
 /** Stores the last known map in app-private storage, never on the FM-1 itself. */
@@ -26,7 +27,7 @@ internal class FlashMapStore(context: Context) {
             })
         val temporary = File(file.parentFile, file.name + ".tmp")
         temporary.writeText(json.toString())
-        check(temporary.renameTo(file)) { "Could not save the flash map." }
+        Os.rename(temporary.absolutePath, file.absolutePath)
     }
 
     fun load(): FlashMapSnapshot? = runCatching {
@@ -42,10 +43,16 @@ internal class FlashMapStore(context: Context) {
                 status = FlashSectorStatus.valueOf(item.getString("status"))
             )
         }
+        val capacityBytes = json.getLong("capacityBytes")
+        val sectorSizeBytes = json.getInt("sectorSizeBytes")
+        require(capacityBytes > 0 && sectorSizeBytes > 0)
+        require(capacityBytes % sectorSizeBytes == 0L)
+        require(sectors.size.toLong() == capacityBytes / sectorSizeBytes)
+        require(sectors.indices.all { sectors[it].index == it })
         FlashMapSnapshot(
             chipName = json.getString("chipName"),
-            capacityBytes = json.getLong("capacityBytes"),
-            sectorSizeBytes = json.getInt("sectorSizeBytes"),
+            capacityBytes = capacityBytes,
+            sectorSizeBytes = sectorSizeBytes,
             sectors = sectors,
             savedAtMillis = json.getLong("savedAtMillis")
         )
