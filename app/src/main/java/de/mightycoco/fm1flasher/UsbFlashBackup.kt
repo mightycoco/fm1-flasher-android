@@ -356,7 +356,7 @@ internal class UsbFlashBackup(
             val completed = offset / FirmwareFlashPlan.SECTOR_SIZE
             for (index in 0 until completed) readStates[index] = FlashSectorStatus.READ
             if (completed < sectorCount) readStates[completed] = FlashSectorStatus.READING
-            publishReadMap("Read pass 1/2", offset.coerceAtMost(FLASH_SIZE - 1), completed)
+            publishReadMap("Read pass 1/2", offset.takeIf { completed < sectorCount }, completed)
         }
         readStates.indices.forEach { readStates[it] = FlashSectorStatus.READ }
         publishReadMap("Read pass 1/2 complete", null, sectorCount)
@@ -365,7 +365,7 @@ internal class UsbFlashBackup(
             val completed = offset / FirmwareFlashPlan.SECTOR_SIZE
             for (index in 0 until completed) readStates[index] = FlashSectorStatus.READ
             if (completed < sectorCount) readStates[completed] = FlashSectorStatus.READING
-            publishReadMap("Verifying pass 2/2", offset.coerceAtMost(FLASH_SIZE - 1), completed)
+            publishReadMap("Verifying pass 2/2", offset.takeIf { completed < sectorCount }, completed)
         }
         check(first.contentEquals(second)) {
             "The two flash reads differ. Backup rejected; no file was saved."
