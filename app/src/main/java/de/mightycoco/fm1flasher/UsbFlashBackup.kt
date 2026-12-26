@@ -79,12 +79,17 @@ internal class UsbFlashBackup(
     fun inspectFlashMap(): FlashMapSnapshot {
         UsbMassStorageTransport.open(manager, device).use { usb ->
             val hardware = prepareLoader(usb)
-            val flash = readVerifiedFlash(usb)
+            val flash = readVerifiedFlash(usb, hardware, publishReadProgress = true)
             return FlashMapSnapshot(
                 chipName = flashChipDescription(hardware.flashId),
                 capacityBytes = FLASH_SIZE.toLong(),
                 sectorSizeBytes = FirmwareFlashPlan.SECTOR_SIZE,
-                sectors = FirmwareFlashPlan.sectorMap(flash, hardware.chipKey)
+                sectors = FirmwareFlashPlan.sectorMap(flash, hardware.chipKey).map {
+                    it.copy(status = FlashSectorStatus.VERIFIED)
+                },
+                progress = FlashProgress("Memory", "Verified", null,
+                    FLASH_SIZE / FirmwareFlashPlan.SECTOR_SIZE,
+                    FLASH_SIZE / FirmwareFlashPlan.SECTOR_SIZE)
             )
         }
     }
@@ -324,20 +329,55 @@ internal class UsbFlashBackup(
         return FlashHardwareIdentity(vendor, product, flashId, chipKey, activeVersion)
     }
 
-    private fun readVerifiedFlash(usb: UsbMassStorageTransport): ByteArray {
+    private fun readVerifiedFlash(
+        usb: UsbMassStorageTransport,
+        hardware: FlashHardwareIdentity? = null,
+        publishReadProgress: Boolean = false
+    ): ByteArray {
         val deadlineNanos = System.nanoTime() + 90_000_000_000L
+        val sectorCount = FLASH_SIZE / FirmwareFlashPlan.SECTOR_SIZE
+        val readStates = MutableList(sectorCount) { FlashSectorStatus.UNTOUCHED }
+        fun publishReadMap(phase: String, currentOffset: Int?, completed: Int) {
+            if (!publishReadProgress || hardware == null) return
+            onFlashMap(FlashMapSnapshot(
+                chipName = flashChipDescription(hardware.flashId),
+                capacityBytes = FLASH_SIZE.toLong(),
+                sectorSizeBytes = FirmwareFlashPlan.SECTOR_SIZE,
+                sectors = readStates.mapIndexed { index, status ->
+                    FlashSector(index, FlashRegion.UNKNOWN, status)
+                },
+                progress = FlashProgress("Memory", phase,
+                    currentOffset?.div(FirmwareFlashPlan.SECTOR_SIZE),
+                    completed.coerceIn(0, sectorCount), sectorCount)
+            ))
+        }
         onProgress("Reading flash, pass 1 of 2…")
-        val first = readFlash(usb, 1, deadlineNanos)
+        val first = readFlash(usb, 1, deadlineNanos) { offset ->
+            val completed = offset / FirmwareFlashPlan.SECTOR_SIZE
+            for (index in 0 until completed) readStates[index] = FlashSectorStatus.READ
+            if (completed < sectorCount) readStates[completed] = FlashSectorStatus.READING
+            publishReadMap("Read pass 1/2", offset.takeIf { completed < sectorCount }, completed)
+        }
+        readStates.indices.forEach { readStates[it] = FlashSectorStatus.READ }
+        publishReadMap("Read pass 1/2 complete", null, sectorCount)
         onProgress("Reading flash, pass 2 of 2…")
-        val second = readFlash(usb, 2, deadlineNanos)
+        val second = readFlash(usb, 2, deadlineNanos) { offset ->
+            val completed = offset / FirmwareFlashPlan.SECTOR_SIZE
+            for (index in 0 until completed) readStates[index] = FlashSectorStatus.READ
+            if (completed < sectorCount) readStates[completed] = FlashSectorStatus.READING
+            publishReadMap("Verifying pass 2/2", offset.takeIf { completed < sectorCount }, completed)
+        }
         check(first.contentEquals(second)) {
             "The two flash reads differ. Backup rejected; no file was saved."
         }
         onProgress("Comparing the chip CRC32…")
+        publishReadMap("Checking chip CRC32", null, sectorCount)
         val chipCrc = chipCrc32(usb, FLASH_SIZE)
         check(chipCrc == CRC32().apply { update(first) }.value) {
             "CRC32 mismatch. Backup rejected; no file was saved."
         }
+        readStates.indices.forEach { readStates[it] = FlashSectorStatus.VERIFIED }
+        publishReadMap("Verified", null, sectorCount)
         return first
     }
 
@@ -438,7 +478,12 @@ internal class UsbFlashBackup(
         }
     }
 
-    private fun readFlash(usb: UsbMassStorageTransport, pass: Int, deadlineNanos: Long): ByteArray {
+    private fun readFlash(
+        usb: UsbMassStorageTransport,
+        pass: Int,
+        deadlineNanos: Long,
+        onReadProgress: (Int) -> Unit = {}
+    ): ByteArray {
         val bytes = ByteArray(FLASH_SIZE)
         var offset = 0
         while (offset < bytes.size) {
@@ -451,6 +496,7 @@ internal class UsbFlashBackup(
             chunk.copyInto(bytes, offset)
             offset += count
             onProgress("Reading flash, pass " + pass + " of 2: " + offset / 1024 + " / 1024 KiB")
+            onReadProgress(offset)
         }
         return bytes
     }

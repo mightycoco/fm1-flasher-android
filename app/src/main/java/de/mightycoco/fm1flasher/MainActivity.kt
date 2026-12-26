@@ -120,6 +120,7 @@ private const val DOWNLOAD_MODE_PRODUCT_ID = 0x8057
 
 class MainActivity : ComponentActivity() {
     private val catalogRepository by lazy { FirmwareCatalogRepository(this) }
+    private val flashMapStore by lazy { FlashMapStore(this) }
     private val firmwareImageLoader by lazy {
         ImageLoader.Builder(this)
             .diskCache {
@@ -199,7 +200,7 @@ class MainActivity : ComponentActivity() {
                         usbFlashDevice?.deviceId == device.deviceId
                     ) {
                         usbFlashDevice = null
-                        flashMapSnapshot = null
+                        flashMapSnapshot = flashMapStore.load()
                         restartAvailable = false
                         flashMessage = "FM-1 disconnected."
                     }
@@ -286,7 +287,7 @@ class MainActivity : ComponentActivity() {
         override fun onDeviceAdded(device: MidiDeviceInfo) = refreshMidiDevices()
         override fun onDeviceRemoved(device: MidiDeviceInfo) {
             if (connectedDeviceId == device.id) {
-                flashMapSnapshot = null
+                flashMapSnapshot = flashMapStore.load()
                 disconnectMidi()
                 midiStatus = "FM-1 disconnected."
             }
@@ -297,6 +298,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        flashMapSnapshot = flashMapStore.load()
         val settings = getSharedPreferences("fm1_settings", MODE_PRIVATE)
         manualFlashWorkflow = settings.getBoolean("manual_flash_workflow", false)
         autoDetectUsb = settings.getBoolean("auto_detect_usb", true)
@@ -467,20 +469,20 @@ class MainActivity : ComponentActivity() {
                                     flashMapSnapshot = flashMapSnapshot,
                                     usbPermissionPending = usbPermissionPending,
                                     onScan = {
-                                        flashMapSnapshot = null
+                                        flashMapSnapshot = flashMapStore.load()
                                         refreshMidiDevices()
                                         refreshUsbFlashDevice()
                                         requestFlashMapInspection()
                                     },
-                                    onConnect = { flashMapSnapshot = null; connectToDevice(it) },
-                                    onDisconnect = { flashMapSnapshot = null; disconnectMidi() },
+                                    onConnect = { flashMapSnapshot = flashMapStore.load(); connectToDevice(it) },
+                                    onDisconnect = { flashMapSnapshot = flashMapStore.load(); disconnectMidi() },
                                     onDisconnectFlash = { disconnectFlashDevice() },
                                     onRequestDownloadMode = { requestDownloadMode() },
                                     restartAvailable = restartAvailable,
                                     onRestartDevice = { restartFlashDevice() },
                                     onFlashFirmware = {
                                         flashMessage = null
-                                        flashMapSnapshot = null
+                                        flashMapSnapshot = flashMapStore.load()
                                         requestFirmwareFlash(it)
                                     }
                                 )
@@ -892,12 +894,12 @@ class MainActivity : ComponentActivity() {
         val changed = usbFlashDevice?.deviceName != detected?.deviceName ||
             usbFlashDevice?.deviceId != detected?.deviceId
         if (changed) {
-            flashMapSnapshot = null
+            flashMapSnapshot = flashMapStore.load()
             restartAvailable = false
         }
         usbFlashDevice = detected
         if (detected == null) {
-            flashMapSnapshot = null
+            flashMapSnapshot = flashMapStore.load()
             restartAvailable = false
         }
     }
@@ -914,7 +916,7 @@ class MainActivity : ComponentActivity() {
         disconnectMidi()
         appDisconnectedDeviceName = usbFlashDevice?.deviceName
         usbFlashDevice = null
-        flashMapSnapshot = null
+        flashMapSnapshot = flashMapStore.load()
         restartAvailable = false
         flashMessage = null
         midiStatus = "Disconnected in the app. Re-scan to reconnect."
@@ -927,7 +929,7 @@ class MainActivity : ComponentActivity() {
         val device = UsbMassStorageTransport.findDevice(manager)
         if (device == null) {
             usbFlashDevice = null
-            flashMapSnapshot = null
+            flashMapSnapshot = flashMapStore.load()
             flashMessage = "No FM-1 in download mode detected."
             return
         }
@@ -965,7 +967,13 @@ class MainActivity : ComponentActivity() {
                     synchronized(USB_OPERATION_LOCK) {
                         UsbFlashBackup(
                             manager, device, File(filesDir, "backups"),
-                            onProgress = { progress -> runOnUiThread { flashMessage = progress } }
+                            onProgress = { progress -> runOnUiThread { flashMessage = progress } },
+                            onFlashMap = { snapshot ->
+                                runCatching { flashMapStore.save(snapshot) }
+                                runOnUiThread {
+                                    if (isCurrentUsbDevice(device)) flashMapSnapshot = snapshot
+                                }
+                            }
                         ).inspectFlashMap()
                     }
                 }
@@ -973,11 +981,12 @@ class MainActivity : ComponentActivity() {
             flashPreparing = false
             if (!isCurrentUsbDevice(device)) return@launch
             result.onSuccess {
+                runCatching { flashMapStore.save(it) }
                 flashMapSnapshot = it
                 restartAvailable = true
                 flashMessage = "Memory map read and verified. You can reset the FM-1 to leave download mode without flashing."
             }.onFailure {
-                flashMapSnapshot = null
+                flashMapSnapshot = flashMapStore.load()
                 flashMessage = "Could not read memory map: ${it.message ?: "unknown error"}"
             }
         }
@@ -988,7 +997,7 @@ class MainActivity : ComponentActivity() {
         val manager = getSystemService(USB_SERVICE) as? UsbManager ?: return
         val device = UsbMassStorageTransport.findDevice(manager) ?: run {
             usbFlashDevice = null
-            flashMapSnapshot = null
+            flashMapSnapshot = flashMapStore.load()
             restartAvailable = false
             flashMessage = "The FM-1 is no longer in download mode. Re-scan to detect it."
             return
@@ -1014,7 +1023,7 @@ class MainActivity : ComponentActivity() {
             result.onSuccess {
                 restartAvailable = false
                 usbFlashDevice = null
-                flashMapSnapshot = null
+                flashMapSnapshot = flashMapStore.load()
                 midiStatus = "Restart command sent. Waiting for the FM-1 to return in normal mode."
                 flashMessage = "Restart command sent. The FM-1 should now boot the installed firmware."
                 lifecycleScope.launch {
@@ -1144,7 +1153,7 @@ class MainActivity : ComponentActivity() {
             if (downloadDevice != null) {
                 usbFlashDevice = downloadDevice
                 restartAvailable = false
-                flashMapSnapshot = null
+                flashMapSnapshot = flashMapStore.load()
                 if (manager.hasPermission(downloadDevice)) {
                     flashPreparing = false
                     runFirmwareFlash(downloadDevice, stagedFile)
@@ -1298,7 +1307,7 @@ class MainActivity : ComponentActivity() {
                 }
                 disconnectMidi()
                 usbFlashDevice = downloadDevice
-                flashMapSnapshot = null
+                flashMapSnapshot = flashMapStore.load()
                 restartAvailable = false
                 midiStatus = "Download mode detected. Starting firmware flash…"
                 flashPreparing = false
@@ -1386,6 +1395,7 @@ class MainActivity : ComponentActivity() {
                                     onProgress = { progress -> runOnUiThread { flashMessage = progress } },
                                     onBackupSaved = { saved -> runOnUiThread { backupResult = saved } },
                                     onFlashMap = { snapshot ->
+                                        runCatching { flashMapStore.save(snapshot) }
                                         runOnUiThread {
                                             if (isCurrentUsbDevice(device)) flashMapSnapshot = snapshot
                                         }
@@ -1417,7 +1427,7 @@ class MainActivity : ComponentActivity() {
                     if (autoRestart && restarted?.isSuccess == true) {
                         restartAvailable = false
                         usbFlashDevice = null
-                        flashMapSnapshot = null
+                        flashMapSnapshot = flashMapStore.load()
                         midiStatus = "Restart command sent. Waiting for the FM-1 to return in normal mode."
                         flashMessage = "Installed ${flashed.packageIdentity}; ${flashed.sectorsWritten} sectors verified. " +
                             "Recovery backup: ${flashed.backup.dumpFile.name}. Restart command sent."
