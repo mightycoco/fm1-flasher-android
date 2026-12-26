@@ -26,10 +26,6 @@ internal class FlashMapStore(context: Context) {
             })
         val temporary = File(file.parentFile, file.name + ".tmp")
         temporary.writeText(json.toString())
-        if (file.exists() && !file.delete()) {
-            temporary.delete()
-            error("Could not replace the saved flash map.")
-        }
         check(temporary.renameTo(file)) { "Could not save the flash map." }
     }
 
