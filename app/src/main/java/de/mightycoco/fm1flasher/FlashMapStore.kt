@@ -31,7 +31,7 @@ internal class FlashMapStore(context: Context) {
     }
 
     fun load(): FlashMapSnapshot? = runCatching {
-        if (!file.isFile) return null
+        if (!file.isFile) error("No saved flash map.")
         val json = JSONObject(file.readText())
         require(json.optInt("version") == 1)
         val sectorsJson = json.getJSONArray("sectors")
