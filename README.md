@@ -35,6 +35,10 @@ gradle assembleDebug
 
 ## Releasing and updating the app
 
+### Play Protect warning
+
+Google Play Protect scans apps for potential harm. When you install FM-1 Flasher from outside the Play Store, Play Protect may warn you or block the installation.
+
 Configure the repository Actions secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` with the persistent signing key used for the app. Keep the original keystore and passwords safe: Android requires the same signing key for future updates.
 
 `ANDROID_KEYSTORE_BASE64` must be the Base64 encoding of the keystore file's binary contents, not its path or a Base64-encoded text file. On Windows PowerShell, get the value with:
