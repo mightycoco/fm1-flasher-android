@@ -30,7 +30,7 @@ enum class FlashRegion {
 }
 
 enum class FlashSectorStatus {
-    UNTOUCHED, ERASE_PENDING, ERASING, WRITE_PENDING, WRITING, VERIFYING, VERIFIED, FAILED
+    UNTOUCHED, READING, READ, ERASE_PENDING, ERASING, WRITE_PENDING, WRITING, VERIFYING, VERIFIED, FAILED
 }
 
 data class FlashSector(
@@ -56,7 +56,8 @@ data class FlashMapSnapshot(
     val capacityBytes: Long,
     val sectorSizeBytes: Int,
     val sectors: List<FlashSector>,
-    val progress: FlashProgress? = null
+    val progress: FlashProgress? = null,
+    val savedAtMillis: Long? = null
 )
 
 @Composable
@@ -72,6 +73,9 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Flash sectors", fontWeight = FontWeight.SemiBold)
+                if (snapshot.savedAtMillis != null) {
+                    Text("Saved map · stale", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                }
                 Spacer(Modifier.weight(1f))
                 snapshot.progress?.let { progress ->
                     Text(
@@ -95,7 +99,8 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
             ) {
                 items(snapshot.sectors, key = { it.index }) { sector ->
                     val color = when (sector.status) {
-                        FlashSectorStatus.ERASING, FlashSectorStatus.WRITING, FlashSectorStatus.VERIFYING -> MaterialTheme.colorScheme.tertiary
+                        FlashSectorStatus.READING, FlashSectorStatus.ERASING, FlashSectorStatus.WRITING, FlashSectorStatus.VERIFYING -> MaterialTheme.colorScheme.tertiary
+                FlashSectorStatus.READ -> MaterialTheme.colorScheme.secondary
                         FlashSectorStatus.VERIFIED -> MaterialTheme.colorScheme.primary
                         FlashSectorStatus.FAILED -> MaterialTheme.colorScheme.error
                         FlashSectorStatus.ERASE_PENDING, FlashSectorStatus.WRITE_PENDING -> MaterialTheme.colorScheme.secondary
