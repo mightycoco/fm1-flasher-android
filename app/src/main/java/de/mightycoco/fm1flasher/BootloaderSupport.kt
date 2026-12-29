@@ -1,5 +1,7 @@
 package de.mightycoco.fm1flasher
 
+import java.security.MessageDigest
+
 enum class BootloaderKind { STOCK, OPEN, DAMAGED, UNKNOWN }
 data class BootloaderInfo(
     val kind: BootloaderKind, val displayName: String, val version: String? = null,
@@ -15,12 +17,16 @@ internal data class BootloaderFlashPlan(
         private const val BOOT_AT = 0xA0
         private const val CONFIG_KEY_SIZE = 34
         private const val TARGET_VERSION = "3.1"
+        private const val TARGET_SHA256 = "9e6dd8b83c0f258e1533bea9a39bf1226a6ff4315bb4b4c730df89f6e3a33393"
         internal data class Entry(val raw: ByteArray, val dataCrc: Int, val address: Int, val length: Int, val name: String)
 
         fun create(current: ByteArray, bootImage: ByteArray, flashId: Long, chipKey: Int): BootloaderFlashPlan {
             require(current.size == FLASH_SIZE) { "Connected flash is not the supported 1 MiB size." }
             require(chipKey == 0x980F) { "Unsupported chip key; bootloader was not written." }
             require(flashId == 0x856014L || flashId == 0xB36014L) { "Unsupported flash chip; bootloader was not written." }
+            require(sha256(bootImage) == TARGET_SHA256) {
+                "The bundled m-bootloader image SHA-256 does not match the pinned v3.1 release."
+            }
             val identity = bootloaderIdentity(bootImage) ?: error("The bundled m-bootloader image has no valid BANKCB identity.")
             require(identity.first == "fm1") { "The bundled bootloader does not target the FM-1." }
             require(versionCompare(identity.second, TARGET_VERSION) == 0) { "The bundled m-bootloader image is not the pinned $TARGET_VERSION release." }
@@ -161,6 +167,10 @@ internal data class BootloaderFlashPlan(
             val stop = (start until end).firstOrNull { b[it] == 0.toByte() } ?: end
             return b.copyOfRange(start, stop).toString(Charsets.US_ASCII)
         }
+        private fun sha256(data: ByteArray): String =
+            MessageDigest.getInstance("SHA-256").digest(data).joinToString("") {
+                "%02x".format(it.toInt() and 0xFF)
+            }
         private fun versionCompare(a: String, b: String): Int? {
             val x = Regex("^(\\d+)\\.(\\d+)").find(a) ?: return null
             val y = Regex("^(\\d+)\\.(\\d+)").find(b) ?: return null
