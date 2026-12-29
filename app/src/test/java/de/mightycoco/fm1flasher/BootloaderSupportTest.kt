@@ -52,6 +52,9 @@ class BootloaderSupportTest {
             entry("key_mac", 0xFF000, 0x1000, 0)
         )
         entries.forEachIndexed { i, e -> enc(e, 0xFFFF).copyInto(flash, 0x20 + i * 0x20) }
+        listOf(appRegion("VM", 0x93000), appRegion("USR", 0xEA000)).forEachIndexed { i, e ->
+            enc(e, 0x980F xor ((i * 32) ushr 2)).copyInto(flash, 0x4000 + i * 32)
+        }
         enc(oldBoot.copyOfRange(0, 16), 0xFFFF).copyInto(flash, 0xA0)
         enc(oldBoot.copyOfRange(16, oldBoot.size), 0xFFFF).copyInto(flash, 0xB0)
         return flash
@@ -59,6 +62,14 @@ class BootloaderSupportTest {
     private fun entry(name: String, address: Int, length: Int, dataCrc: Int): ByteArray {
         val b = ByteArray(32); put16(b, 2, dataCrc); put32(b, 4, address); put32(b, 8, length)
         name.toByteArray().copyInto(b, 16); put16(b, 0, crc16(b, 2, 32)); return b
+    }
+    private fun appRegion(name: String, address: Int): ByteArray {
+        val b = ByteArray(32)
+        put32(b, 4, address)
+        b[12] = 0x12
+        name.toByteArray().copyInto(b, 16)
+        put16(b, 0, crc16(b, 2, 32))
+        return b
     }
     private fun makeBootloader(board: String, version: String): ByteArray {
         val payload = ByteArray(0x80); "AC79BLID".toByteArray().copyInto(payload, 0x40)

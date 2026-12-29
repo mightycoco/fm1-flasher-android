@@ -203,8 +203,7 @@ internal object BootloaderInspector {
         if (flash.copyOfRange(0xC1224, 0xC122C).contentEquals("trimdat\u0000".toByteArray()) ||
             flash.copyOfRange(0xFF000, 0xFF008).contentEquals("TRIMCOPY".toByteArray())) return false
         if (tag == "fm1") return flashId == null || flashId == 0x856014L || flashId == 0xB36014L
-        if (flashId == 0x856014L) return true
-        if (flashId != 0xB36014L) return false
+        if (flashId != 0x856014L && flashId != 0xB36014L) return false
         val regions = appRegions(flash, key)
         if (regions["USRTRIM"] == 0xC1000L) return false
         return ((regions["VM"] == 0x93000L || regions["BTIF"] == 0xE9000L) && regions["USR"] == 0xEA000L) ||
