@@ -26,6 +26,12 @@ internal data class FlashFirmwareResult(
     val backup: FlashBackupResult
 )
 
+internal data class FlashBootloaderResult(
+    val bootloaderInfo: BootloaderInfo,
+    val sectorsWritten: Int,
+    val backup: FlashBackupResult
+)
+
 private data class FlashHardwareIdentity(
     val vendor: String,
     val product: String,
@@ -89,7 +95,8 @@ internal class UsbFlashBackup(
                 },
                 progress = FlashProgress("Memory", "Verified", null,
                     FLASH_SIZE / FirmwareFlashPlan.SECTOR_SIZE,
-                    FLASH_SIZE / FirmwareFlashPlan.SECTOR_SIZE)
+                    FLASH_SIZE / FirmwareFlashPlan.SECTOR_SIZE),
+                bootloaderInfo = BootloaderInspector.inspect(flash, hardware.flashId, hardware.chipKey)
             )
         }
     }
@@ -235,6 +242,66 @@ internal class UsbFlashBackup(
             }
             publishMap("Complete", null)
             return FlashFirmwareResult(firmware.identity, plan.sectorAddresses.size, backup)
+        }
+    }
+
+    fun flashBootloader(bootImage: ByteArray): FlashBootloaderResult {
+        UsbMassStorageTransport.open(manager, device).use { usb ->
+            val hardware = prepareLoader(usb)
+            val current = readVerifiedFlash(usb, hardware, publishReadProgress = true)
+            val backup = saveVerifiedBackup(current, hardware)
+            val plan = BootloaderFlashPlan.create(current, bootImage, hardware.flashId, hardware.chipKey)
+            onProgress("Verified recovery backup saved as " + backup.dumpFile.name + ". Installing m-bootloader…")
+            val sectorStates = FirmwareFlashPlan.sectorMap(current, hardware.chipKey).toMutableList()
+            var completed = 0
+            fun publish(phase: String, address: Int?) {
+                onFlashMap(FlashMapSnapshot(
+                    chipName = flashChipDescription(hardware.flashId),
+                    capacityBytes = FLASH_SIZE.toLong(),
+                    sectorSizeBytes = FirmwareFlashPlan.SECTOR_SIZE,
+                    sectors = sectorStates.toList(),
+                    progress = FlashProgress("Bootloader", phase,
+                        address?.div(FirmwareFlashPlan.SECTOR_SIZE), completed, plan.sectorAddresses.size),
+                    bootloaderInfo = plan.bootloaderInfo
+                ))
+            }
+            publish("Ready", null)
+            plan.sectorAddresses.forEachIndexed { index, address ->
+                require(address in 0 until BootloaderFlashPlan.BOOT_AREA_SIZE &&
+                    address % FirmwareFlashPlan.SECTOR_SIZE == 0) {
+                    "Refusing to erase a sector outside the bootloader area."
+                }
+                val sectorIndex = address / FirmwareFlashPlan.SECTOR_SIZE
+                onProgress("Writing bootloader sector " + (index + 1) + " of " +
+                    plan.sectorAddresses.size + " at 0x" + address.toString(16).uppercase() + "…")
+                try {
+                    writeAndVerifySector(usb, address,
+                        plan.target.copyOfRange(address, address + FirmwareFlashPlan.SECTOR_SIZE)) { status ->
+                        sectorStates[sectorIndex] = sectorStates[sectorIndex].copy(
+                            region = FlashRegion.BOOTLOADER, status = status)
+                        publish(status.name.lowercase(), address)
+                    }
+                } catch (error: Exception) {
+                    sectorStates[sectorIndex] = sectorStates[sectorIndex].copy(status = FlashSectorStatus.FAILED)
+                    publish("Failed", address)
+                    throw error
+                }
+                completed++
+                publish("Verified", address)
+            }
+            onProgress("Checking the complete flash CRC32…")
+            check(chipCrc32(usb, FLASH_SIZE) == CRC32().apply { update(plan.target) }.value) {
+                "Final flash CRC32 does not match the bootloader plan. Keep the saved recovery backup."
+            }
+            val bootReadback = usb.execute(
+                cdb(READ_FLASH, be32(0) + be16(BootloaderFlashPlan.BOOT_AREA_SIZE)),
+                dataInLength = BootloaderFlashPlan.BOOT_AREA_SIZE)
+            check(bootReadback.contentEquals(plan.bootArea)) {
+                "Bootloader area read-back differs from the verified plan. Keep the saved recovery backup."
+            }
+            publish("Complete", null)
+            onProgress("m-bootloader " + plan.bootloaderInfo.version + " installed and verified.")
+            return FlashBootloaderResult(plan.bootloaderInfo, plan.sectorAddresses.size, backup)
         }
     }
 

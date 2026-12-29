@@ -45,11 +45,17 @@ This document records agreed product behavior and is the source of truth for imp
 - Settings provides an opt-in Manual flash workflow that restores separate Connect, Download mode, Flash, and Restart actions; manual mode does not enter download mode automatically or restart after flashing.
 - Show the memory/sector overview after a successful connection.
 - Firmware installation operates on a selected local package and protects the bootloader and factory-data regions.
+- After a verified full-flash inspection, identify the installed bootloader from the boot-area directory and BANKCB image. Recognize m-bootloader through the 48-byte `AC79BLID` identity at payload offset `0x40`, including board tag and version; distinguish a valid stock image, an unreadable image and a damaged boot-area table. Do not infer the bootloader from USB VID/PID or MIDI product name.
+- Show the detected bootloader type, version and board tag on the Device screen. Offer the pinned FM-1 m-bootloader 3.1 image only when the flash contents positively identify an FM-1 and the installed version is older or stock.
+- Bootloader installation is a separate operation from firmware installation. Save and verify a full-flash backup before writing; validate the BANKCB header, payload CRC, FM-1 board identity and release version; preserve the flash header, boot directory, unit configuration and 34-byte chip-key record; update only the bootloader and configuration directory records required by the image.
+- Compare the planned boot area with the current one and write only changed 4 KiB sectors wholly inside `0x00000–0x03FFF`. Verify every sector by read-back, then verify the complete flash CRC32 and the boot-area read-back. Never relax the firmware installer's existing protected bootloader/factory-data ranges.
+- Refuse bootloader installation when the board is ambiguous, the flash chip/key is unsupported, the boot-area directory is damaged, the configuration record is malformed, the chip-key record checksum fails, or the bundled image's identity/checksum/version does not match the pinned FM-1 release.
+- Official M-VAVE firmware updates may restore the stock bootloader. The next verified flash inspection must detect that and offer m-bootloader again when safe.
 - Do not add a redundant confirmation dialog before flashing; the intended users are technically experienced.
 - Keep the UI focused on the connection/flash workflow and avoid duplicate information or permanently visible actions that are not currently applicable.
 
 ## Project workflow
 
-- Check this specification before implementing a feature.
+- Check this specification before implementing a feature. Bootloader installation also requires physical FM-1 validation before a non-draft release.
 - Add or update the relevant requirement in the same change as the implementation.
 - Keep the specification aligned with shipped behavior; include specification changes in the feature pull request.
