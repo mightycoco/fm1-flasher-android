@@ -57,7 +57,8 @@ data class FlashMapSnapshot(
     val sectorSizeBytes: Int,
     val sectors: List<FlashSector>,
     val progress: FlashProgress? = null,
-    val savedAtMillis: Long? = null
+    val savedAtMillis: Long? = null,
+    val bootloaderInfo: BootloaderInfo? = null
 )
 
 @Composable
@@ -90,6 +91,11 @@ fun FlashMapPanel(snapshot: FlashMapSnapshot?) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelSmall
             )
+            snapshot.bootloaderInfo?.let { info ->
+                Text("Bootloader · " + info.displayName,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall)
+            }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(16),
                 modifier = Modifier.fillMaxWidth().height(224.dp),

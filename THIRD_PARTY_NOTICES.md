@@ -42,3 +42,10 @@ Copyright (c) 2026 Julius Vitkauskas, MIT License. They are uploaded to the
 FM-1's volatile RAM in download mode.
 
 The MIT license above applies to these files as well.
+
+
+## m-bootloader FM-1 image
+
+The bundled `app/src/main/assets/m-bootloader/fm1-uboot.boot` is the FM-1 bootloader image from [tidelands/m-bootloader](https://github.com/tidelands/m-bootloader), release [v3.1](https://github.com/tidelands/m-bootloader/releases/tag/v3.1), file `fm1-uboot.boot`. The release publishes SHA-256 `9e6dd8b83c0f258e1533bea9a39bf1226a6ff4315bb4b4c730df89f6e3a33393`; M-Flasher's upstream `data/NOTICE.md` records its bundled copy as byte-identical to that release asset.
+
+Copyright (c) 2026 Julius Vitkauskas. MIT License. The MIT license text above applies to this bootloader image as well. The copyright notice and license must remain with distributed copies.

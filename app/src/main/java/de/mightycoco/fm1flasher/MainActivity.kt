@@ -484,7 +484,8 @@ class MainActivity : ComponentActivity() {
                                         flashMessage = null
                                         flashMapSnapshot = flashMapStore.load()
                                         requestFirmwareFlash(it)
-                                    }
+                                    },
+                                    onInstallBootloader = { installMbootloader() }
                                 )
                                 AppTab.SETTINGS -> SettingsScreen(
                                     autoDetectUsb = autoDetectUsb,
@@ -1093,6 +1094,86 @@ class MainActivity : ComponentActivity() {
                 backupMessage = "Verified backup saved: " + it.dumpFile.name
             }.onFailure {
                 backupMessage = "Backup failed: " + (it.message ?: "unknown error")
+            }
+        }
+    }
+
+    private fun installMbootloader() {
+        if (backupRunning || flashRunning || flashPreparing || usbPermissionPending || FLASH_OPERATION_ACTIVE.get()) {
+            flashMessage = "Another USB backup or firmware operation is already in progress."
+            return
+        }
+        val info = flashMapSnapshot?.bootloaderInfo
+        if (info?.canInstall != true) {
+            flashMessage = info?.reason ?: "Read the FM-1 flash map before installing the bootloader."
+            return
+        }
+        val manager = getSystemService(USB_SERVICE) as? UsbManager ?: run {
+            flashMessage = "Android USB service is unavailable."
+            return
+        }
+        val device = UsbMassStorageTransport.findDevice(manager) ?: run {
+            usbFlashDevice = null
+            flashMessage = "The FM-1 is no longer in download mode. Re-scan the device."
+            return
+        }
+        if (!manager.hasPermission(device)) {
+            flashMessage = "USB permission is required. Re-scan the FM-1 before installing m-bootloader."
+            requestFlashMapInspection()
+            return
+        }
+        if (!FLASH_OPERATION_ACTIVE.compareAndSet(false, true)) {
+            flashMessage = "Another flash operation is already in progress."
+            return
+        }
+        val autoRestart = !manualFlashWorkflow
+        flashRunning = true
+        flashMessage = "Preparing m-bootloader 3.1 installation…"
+        FLASH_SCOPE.launch {
+            withContext(NonCancellable) {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        synchronized(USB_OPERATION_LOCK) {
+                            val image = assets.open("m-bootloader/fm1-uboot.boot").use { it.readBytes() }
+                            val flasher = UsbFlashBackup(
+                                manager, device, File(filesDir, "backups"),
+                                onProgress = { progress -> runOnUiThread { flashMessage = progress } },
+                                onBackupSaved = { saved -> runOnUiThread { backupResult = saved } },
+                                onFlashMap = { snapshot ->
+                                    runCatching { flashMapStore.save(snapshot) }
+                                    runOnUiThread { if (isCurrentUsbDevice(device)) flashMapSnapshot = snapshot }
+                                }
+                            )
+                            val installed = flasher.flashBootloader(image)
+                            val restartError = if (autoRestart) runCatching { flasher.restartDevice() }.exceptionOrNull() else null
+                            installed to restartError
+                        }
+                    }
+                }
+                flashRunning = false
+                FLASH_OPERATION_ACTIVE.set(false)
+                result.onSuccess { (installed, restartError) ->
+                    backupResult = installed.backup
+                    flashMapSnapshot = flashMapSnapshot?.copy(bootloaderInfo = installed.bootloaderInfo)
+                    if (autoRestart && restartError == null) {
+                        restartAvailable = false
+                        usbFlashDevice = null
+                        midiStatus = "m-bootloader 3.1 installed and verified. Waiting for the FM-1 to restart."
+                        flashMessage = "m-bootloader 3.1 installed and verified. The FM-1 was restarted."
+                    } else {
+                        restartAvailable = true
+                        flashMessage = if (restartError == null) {
+                            "m-bootloader 3.1 installed and verified. Use Reset device to leave download mode."
+                        } else {
+                            "m-bootloader 3.1 installed and verified, but automatic restart failed: " +
+                                (restartError.message ?: "unknown error") + ". Use Reset device."
+                        }
+                    }
+                }.onFailure { error ->
+                    flashMessage = "Bootloader installation failed: " + (error.message ?: "unknown error") +
+                        ". Keep the verified recovery backup."
+                    restartAvailable = false
+                }
             }
         }
     }
@@ -2338,7 +2419,8 @@ private fun DeviceScreen(
     onRequestDownloadMode: () -> Unit,
     restartAvailable: Boolean,
     onRestartDevice: () -> Unit,
-    onFlashFirmware: (File) -> Unit
+    onFlashFirmware: (File) -> Unit,
+    onInstallBootloader: () -> Unit
 ) {
     val identifiedFm1 = identity?.startsWith("FM-1", true) == true ||
         identity?.startsWith("MiniFM", true) == true
@@ -2495,6 +2577,26 @@ private fun DeviceScreen(
         }
         if (flashMapSnapshot != null) {
             item { FlashMapPanel(flashMapSnapshot) }
+        }
+        val bootloaderInfo = flashMapSnapshot?.bootloaderInfo
+        if (flashDeviceAvailable && bootloaderInfo?.canInstall == true) {
+            item {
+                Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                    Column(Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Bootloader", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(bootloaderInfo.displayName, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall)
+                        Text("Install the FM-1-specific m-bootloader 3.1. A verified full-flash backup is saved first; only changed 4 KiB sectors in the first 16 KiB are written.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        Button(onClick = onInstallBootloader, enabled = !flashRunning && !usbPermissionPending,
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(bootloaderInfo.actionLabel ?: "Install m-bootloader 3.1")
+                        }
+                    }
+                }
+            }
         }
         if (flashMessage != null && !usbPermissionPending && (!flashRunning || flashMapSnapshot == null)) {
             item {
