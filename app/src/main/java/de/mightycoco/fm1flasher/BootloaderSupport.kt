@@ -200,7 +200,7 @@ internal object BootloaderInspector {
     }
     private fun identifyFm1(flash: ByteArray, flashId: Long?, tag: String?, key: Int): Boolean {
         if (flash.size != BootloaderFlashPlan.FLASH_SIZE || key != 0x980F || tag == "smk37") return false
-        if (flash.copyOfRange(0xC1224, 0xC122C).contentEquals("trimdat\\u0000".toByteArray()) ||
+        if (flash.copyOfRange(0xC1224, 0xC122C).contentEquals("trimdat\u0000".toByteArray()) ||
             flash.copyOfRange(0xFF000, 0xFF008).contentEquals("TRIMCOPY".toByteArray())) return false
         if (tag == "fm1") return flashId == null || flashId == 0x856014L || flashId == 0xB36014L
         if (flashId == 0x856014L) return true
