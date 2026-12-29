@@ -1,7 +1,7 @@
 package de.mightycoco.fm1flasher
 
-internal enum class BootloaderKind { STOCK, OPEN, DAMAGED, UNKNOWN }
-internal data class BootloaderInfo(
+enum class BootloaderKind { STOCK, OPEN, DAMAGED, UNKNOWN }
+data class BootloaderInfo(
     val kind: BootloaderKind, val displayName: String, val version: String? = null,
     val boardTag: String? = null, val boardSupported: Boolean = false,
     val canInstall: Boolean = false, val actionLabel: String? = null, val reason: String? = null
