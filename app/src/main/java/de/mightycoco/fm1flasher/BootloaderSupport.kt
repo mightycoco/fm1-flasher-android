@@ -75,7 +75,8 @@ internal data class BootloaderFlashPlan(
                 flash.copyOfRange(configAt + configLength, newConfigAt + configLength).all { it == 0xFF.toByte() }
             ) { "Moving the unit's configuration would overwrite other boot-area data." }
             val configBlob = flash.copyOfRange(configAt, configAt + configLength)
-            require(configBlob.size >= CONFIG_KEY_SIZE && crc16(configBlob, 0, 32) == u16le(configBlob, 32)) {
+            require(configBlob.size >= CONFIG_KEY_SIZE && crc16(configBlob, 0, 32) == u16le(configBlob, 32) &&
+                crc16(configBlob) == config.dataCrc) {
                 "The unit's chip-key record is damaged; bootloader installation refused."
             }
             val area = ByteArray(BOOT_AREA_SIZE) { 0xFF.toByte() }

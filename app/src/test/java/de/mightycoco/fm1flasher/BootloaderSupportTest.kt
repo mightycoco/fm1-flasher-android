@@ -44,7 +44,7 @@ class BootloaderSupportTest {
         val header = ByteArray(32); put16(header, 0, crc16(header, 2, 32)); enc(header, 0xFFFF).copyInto(flash, 0)
         val configAt = 0x38D0; val config = ByteArray(96)
         for (i in 0 until 32) config[i] = (i + 1).toByte()
-        put16(config, 32, crc16(config)); config.copyInto(flash, configAt)
+        put16(config, 32, crc16(config, 0, 32)); config.copyInto(flash, configAt)
         val entries = listOf(
             entry("uboot.boot", 0xA0, oldBoot.size, crc16(oldBoot)),
             entry("isd_config.ini", configAt, config.size, crc16(config)),
