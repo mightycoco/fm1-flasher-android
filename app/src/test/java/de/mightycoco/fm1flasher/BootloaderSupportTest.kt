@@ -39,6 +39,21 @@ class BootloaderSupportTest {
         val error = runCatching { BootloaderFlashPlan.create(fixtureFlash(makeBootloader("stock", "stock")), damaged, 0x856014L, 0x980F) }.exceptionOrNull()
         assertTrue(error?.message.orEmpty().contains("BANKCB"))
     }
+    @Test fun bundledReleaseImageHasFm1IdentityAndBuildsSafePlan() {
+        val candidates = listOf(
+            java.io.File("src/main/assets/m-bootloader/fm1-uboot.boot"),
+            java.io.File("app/src/main/assets/m-bootloader/fm1-uboot.boot")
+        )
+        val image = candidates.firstOrNull { it.isFile }?.readBytes()
+            ?: error("Bundled FM-1 m-bootloader image is missing from the app assets.")
+        val plan = BootloaderFlashPlan.create(
+            fixtureFlash(makeBootloader("stock", "stock")), image, 0x856014L, 0x980F
+        )
+        assertTrue(plan.bootloaderInfo.version.orEmpty().startsWith("3.1"))
+        assertEquals("fm1", plan.bootloaderInfo.boardTag)
+        assertTrue(plan.sectorAddresses.all { it in 0 until 0x4000 })
+    }
+
     private fun fixtureFlash(oldBoot: ByteArray): ByteArray {
         val flash = ByteArray(0x100000) { 0xFF.toByte() }
         val header = ByteArray(32); put16(header, 0, crc16(header, 2, 32)); enc(header, 0xFFFF).copyInto(flash, 0)
